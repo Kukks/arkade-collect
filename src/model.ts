@@ -121,6 +121,13 @@ export function checkInvoice(value: unknown): Invoice {
       doc.address.length <= 128,
     'Invalid payment link.',
   )
+  checkAddress(doc)
+  shares(doc)
+  return doc
+}
+
+export type Recipient = Pick<Invoice, 'address' | 'network' | 'operator'>
+export function checkAddress(doc: Recipient) {
   const addr = ArkAddress.decode(doc.address)
   requireValue(
     addr.version === 0 &&
@@ -129,8 +136,6 @@ export function checkInvoice(value: unknown): Invoice {
       addr.hrp === networks[doc.network as NetworkName].hrp,
     'The address does not match the operator.',
   )
-  shares(doc)
-  return doc
 }
 
 export function checkShare(doc: Invoice, slot: number, amount: number) {

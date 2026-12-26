@@ -7,18 +7,23 @@ import {
   relayBus,
   resumeRelay,
   walletLink,
+  webLink,
   type Connection,
   type RelayBinding,
 } from '@arkade-os/connect'
-import { id } from './model'
+import { id, type Recipient } from './model'
 import { pub, secret, now } from './wire'
-import { network, operator, relays, walletUrl } from './settings'
+import { appUrl, network, operator, relays, walletUrl } from './settings'
+import { networkLabel } from './networks'
+import { receiveAddress, type Editor, type Returned } from './handoff'
 import { addressShort, CopyButton, Modal, QR } from './ui'
 import { attempts } from './store'
 
 type Saved = { link: string; key: string; binding: RelayBinding }
 type Active = Connection & { service: string; cleanup: () => void }
-const storageKey = 'collect:wallet:' + new URL('.', location.href).pathname
+const storageKey =
+  'collect:wallet:' + new URL('.', location.href).pathname + (network === 'mutinynet' ? '' : ':' + network)
+const receiveKey = storageKey + ':address'
 const load = (): Saved | undefined => {
   try {
     return JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') ?? undefined
@@ -27,9 +32,18 @@ const load = (): Saved | undefined => {
   }
 }
 
-export function useWallet(paying: boolean) {
+export function useWallet(paying: boolean, returned: Returned) {
+  const editor = useRef<Editor | undefined>(returned.editor)
+  const [address, receive] = useState<Recipient | undefined>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(receiveKey) ?? 'null') ?? undefined
+    } catch {
+      return undefined
+    }
+  })
+  const [proposed, propose] = useState(returned.recipient)
   const [account, set] = useState<Active>()
-  const [modal, open] = useState(false)
+  const [modal, open] = useState(!!proposed)
   const [link, setLink] = useState('')
   const [confirm, ask] = useState<{ address: string; done: (ok: boolean) => void }>()
   const [err, error] = useState('')
@@ -38,6 +52,7 @@ export function useWallet(paying: boolean) {
   const ctl = useRef<AbortController | null>(null)
   const active = useRef<Active | null>(null)
   function close() {
+    propose(undefined)
     ctl.current?.abort()
     ask(undefined)
     setLink('')
@@ -117,7 +132,7 @@ export function useWallet(paying: boolean) {
     }
   }
   useEffect(() => {
-    if (saved) void start(saved)
+    if (saved && !proposed) void start(saved)
     return () => {
       ctl.current?.abort()
       active.current?.cleanup()
@@ -129,7 +144,17 @@ export function useWallet(paying: boolean) {
   }
   function connect() {
     open(true)
-    if (!account && !saved && !busy) void start()
+    if (!account && !saved && !busy && !address && (!appUrl || paying)) void start()
+  }
+  async function redirect(installed: boolean) {
+    wait(true)
+    try {
+      await receiveAddress(editor.current, installed)
+    } catch {
+      error('Could not open Arkade. Allow browser storage or try QR pairing.')
+    } finally {
+      wait(false)
+    }
   }
   async function disconnect(forget: boolean) {
     wait(true)
@@ -153,12 +178,47 @@ export function useWallet(paying: boolean) {
       wait(false)
     }
   }
-  const title = confirm ? 'Compare addresses' : account ? 'Your wallet' : saved ? 'Reconnect wallet' : 'Connect wallet'
+  const recipient = account
+    ? {
+        address: account.info.arkade.payoutAddress,
+        operator: account.info.arkade.operatorPubkey,
+        network: account.info.arkade.network,
+      }
+    : address
+  const title =
+    confirm || proposed
+      ? 'Compare addresses'
+      : recipient
+        ? 'Your wallet'
+        : saved
+          ? 'Reconnect wallet'
+          : 'Connect wallet'
   const dialog = modal && (
     <Modal title={title} close={cancel}>
       <div className='stack'>
         {err && <p role='alert'>{err}</p>}
-        {account ? (
+        {proposed ? (
+          <>
+            <p>
+              Check this {networkLabel(network)} receiving address against the one in Arkade Wallet before using it.
+            </p>
+            <code>{proposed.address}</code>
+            <button
+              className='primary'
+              onClick={() => {
+                sessionStorage.setItem(receiveKey, JSON.stringify(proposed))
+                receive(proposed)
+                close()
+              }}
+            >
+              <Check />
+              Addresses match
+            </button>
+            <button className='secondary' onClick={cancel}>
+              Cancel
+            </button>
+          </>
+        ) : account ? (
           <>
             <p>
               Connected to {network}.{' '}
@@ -170,6 +230,25 @@ export function useWallet(paying: boolean) {
             <button className='secondary' disabled={busy} onClick={() => disconnect(false)}>
               <Unplug />
               Disconnect
+            </button>
+          </>
+        ) : address ? (
+          <>
+            <p>
+              Receiving on {networkLabel(network)}. Arkade shared this address for this tab. Each payment needs wallet
+              approval.
+            </p>
+            <code>{address.address}</code>
+            <button
+              className='secondary'
+              onClick={() => {
+                sessionStorage.removeItem(receiveKey)
+                receive(undefined)
+                close()
+              }}
+            >
+              <Unplug />
+              Forget address
             </button>
           </>
         ) : confirm ? (
@@ -206,6 +285,10 @@ export function useWallet(paying: boolean) {
                 <ArrowUpRight />
               </a>
             )}
+            <a className='secondary' href={webLink(link)}>
+              Open installed Connect wallet
+              <ArrowUpRight />
+            </a>
             <CopyButton label='Copy pairing link' value={link} main={!walletUrl} />
             <p className='small flex items-center justify-center gap-2'>
               <LoaderCircle className='spin' />
@@ -217,6 +300,26 @@ export function useWallet(paying: boolean) {
             <LoaderCircle className='spin' />
             {saved ? 'Checking your connection…' : 'Contacting the operator…'}
           </p>
+        ) : appUrl && !paying && !saved ? (
+          <>
+            <p>Use your {networkLabel(network)} receiving address. Review it in Arkade, then return here to confirm.</p>
+            <button className='primary' onClick={() => redirect(false)}>
+              Open Arkade Wallet
+              <ArrowUpRight />
+            </button>
+            <p className='small text-center'>{new URL(appUrl).host} · Address sharing only</p>
+            <button className='secondary' onClick={() => redirect(true)}>
+              Open installed app
+              <ArrowUpRight />
+            </button>
+            <p className='small'>
+              If your browser has no Arkade handler, use the web wallet above. The return URL shares your address and
+              public key with this site’s host.
+            </p>
+            <button className='text-btn' onClick={() => start()}>
+              Pair via Nostr with a QR code
+            </button>
+          </>
         ) : (
           <button className='primary' onClick={() => start(saved)}>
             Try again
@@ -235,18 +338,14 @@ export function useWallet(paying: boolean) {
   )
   return {
     account,
+    recipient,
+    editor,
     connect,
     dialog,
     button: (
       <button className='wallet-btn' onClick={connect}>
         <WalletCards />
-        {account
-          ? addressShort(account.info.arkade.payoutAddress)
-          : busy
-            ? 'Connecting…'
-            : saved
-              ? 'Reconnect'
-              : 'Connect wallet'}
+        {recipient ? addressShort(recipient.address) : busy ? 'Connecting…' : saved ? 'Reconnect' : 'Connect wallet'}
       </button>
     ),
   }

@@ -92,7 +92,49 @@ test('two Arkade wallets settle one-time links, bills and reusable links over st
   await Promise.all([other.context(), app.context(), merchant.app.context()].map((c) => c.close()))
 })
 
-async function pair(browser: Browser, url: string) {
+test('Arkade app links return the receiving address and settle the selected share without pairing', async ({
+  browser,
+}) => {
+  expect((await new RestOperatorProvider(operator).getInfo()).network).toBe('regtest')
+  async function recipient() {
+    const app = await newWallet(browser)
+    await app.goto(home + '#split')
+    await app.getByLabel('Bill name').fill('App link lunch')
+    await app.getByLabel('Bill total', { exact: true }).fill('1800')
+    await app.getByRole('button', { name: 'Connect wallet', exact: true }).click()
+    await app.getByRole('button', { name: 'Open Arkade Wallet' }).click()
+    const address = await app.getByTestId('app-intent-address').innerText()
+    await app.getByTestId('app-intent-share').click()
+    await expect(app.getByRole('dialog').locator('code')).toHaveText(address)
+    await app.getByRole('button', { name: 'Addresses match' }).click()
+    await expect(app.getByLabel('Bill name')).toHaveValue('App link lunch')
+    return { app, address }
+  }
+  const merchant = await recipient()
+  await merchant.app.getByRole('button', { name: 'Create bill' }).click()
+  const link = await merchant.app.getByLabel('Share link').inputValue()
+  const { app, address } = await recipient()
+  const funding = await fetch('http://localhost:7011/api/v1/send/offchain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address, amount: 5000 }),
+  })
+  expect(funding.ok).toBe(true)
+  await app.goto(link)
+  await app.getByRole('button', { name: /Guest 2/ }).click()
+  await app.getByRole('button', { name: 'Pay 600 sats in Arkade' }).click()
+  await app.getByText('Continue', { exact: true }).click()
+  await expect(app.getByTestId('primary-amount')).toContainText('600 sats')
+  await app.getByText('Tap to Sign', { exact: true }).click()
+  await app.getByText('600 sats sent. Tap to return to 127.0.0.1:4206', { exact: true }).click()
+  await expect(app.getByText('Payment sent')).toBeVisible()
+  expect(app.url() === link).toBe(true)
+  await expect(merchant.app.getByRole('listitem').filter({ hasText: 'Guest 2' })).toContainText('Paid')
+  await expect(merchant.app.getByRole('listitem').filter({ hasText: 'Guest 1' })).toContainText('Open')
+  await Promise.all([app.context().close(), merchant.app.context().close()])
+})
+
+async function newWallet(browser: Browser) {
   const context = await browser.newContext({ locale: 'en-US', reducedMotion: 'reduce' })
   const wallet = await context.newPage()
   await wallet.addInitScript(() =>
@@ -110,9 +152,15 @@ async function pair(browser: Browser, url: string) {
   await expect(wallet.getByText('Send', { exact: true })).toBeVisible()
   const dismiss = wallet.getByText('Dismiss', { exact: true })
   if (await dismiss.isVisible()) await dismiss.click()
-  const app = await context.newPage()
+  return wallet
+}
+
+async function pair(browser: Browser, url: string) {
+  const wallet = await newWallet(browser)
+  const app = await wallet.context().newPage()
   await app.goto(url)
   await app.getByRole('button', { name: url === home ? 'Connect wallet' : 'Connect to pay', exact: true }).click()
+  if (url === home) await app.getByRole('button', { name: /Pair via Nostr/ }).click()
   const href = await app.getByRole('link', { name: /Open 127/ }).getAttribute('href')
   if (!href?.startsWith(walletUrl + '#')) throw Error('Unexpected wallet origin.')
   await wallet.bringToFront()

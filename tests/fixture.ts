@@ -52,7 +52,7 @@ const types: Record<string, string> = {
   '.svg': 'image/svg+xml',
 }
 
-export async function setup() {
+export async function setup(dual = false) {
   let delayed = false
   const ledger = new Map<string, { payment: Payment; createdAt: string }>()
   const sessions: (() => void)[] = []
@@ -60,7 +60,9 @@ export async function setup() {
     const url = new URL(req.url!, 'http://localhost')
     if (url.pathname === '/v1/info') {
       res.setHeader('content-type', 'application/json')
-      res.end(JSON.stringify({ network: 'regtest', signerPubkey: '02' + operator }))
+      res.end(
+        JSON.stringify({ network: 'regtest', signerPubkey: '02' + operator, vtxoMinAmount: '1', vtxoMaxAmount: '-1' }),
+      )
       return
     }
     if (url.pathname.endsWith('/vtxos')) {
@@ -135,10 +137,11 @@ export async function setup() {
   const origin = 'http://127.0.0.1:' + address.port
   const ws = origin.replace('http:', 'ws:')
   Object.assign(process.env, {
-    VITE_OPERATOR_URL: origin,
+    VITE_OPERATOR_URL: dual ? '' : origin,
     VITE_RELAYS: ws,
-    VITE_NETWORK: 'regtest',
+    VITE_NETWORK: dual ? '' : 'regtest',
     VITE_WALLET_URL: '',
+    VITE_APP_LINK_URL: '',
   })
   await build({ build: { outDir: 'dist-test' }, logLevel: 'error' })
   async function pair(page: Page, receive: boolean, approvePayment: () => boolean = () => true) {
@@ -181,6 +184,7 @@ export async function setup() {
   }
   return {
     url: origin + path,
+    operator,
     pair,
     ledger,
     records,

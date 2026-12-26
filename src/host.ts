@@ -5,7 +5,7 @@ import type { Event } from 'nostr-tools/pure'
 import { id, isKey, checkInvoice, checkShare, requireValue, type Draft } from './model'
 import { kind, seal, read, secret, pub, now } from './wire'
 import { insert, edit, book, status, type Book, type Report } from './store'
-import { network, operatorUrl } from './settings'
+import { siteFor } from './settings'
 
 export async function prepare(draft: Draft, recipient: { address: string; operator: string; network: string }) {
   const key = secret(),
@@ -66,23 +66,25 @@ async function claim(bus: EventBus, b: Book, event: Event, slot: number) {
 
 export type Verify = (b: Book, r: Report) => Promise<boolean>
 
-export const checkOutput: Verify = async (b, r) => {
-  if (b.doc.network !== network) return false
-  const addr = ArkAddress.decode(b.doc.address)
+export async function matchingOutput(network: string, address: string, amount: number, txid: string, after: number) {
+  const site = siteFor(network)
+  if (!site || !isKey(txid)) return false
+  const addr = ArkAddress.decode(address)
   const scripts = [hex.encode(addr.pkScript), hex.encode(addr.subdustPkScript)]
-  const { vtxos } = await new RestIndexerProvider(operatorUrl).getVtxos({
-    outpoints: [0, 1, 2, 3].map((vout) => ({ txid: r.txid, vout })),
+  const { vtxos } = await new RestIndexerProvider(site.operatorUrl).getVtxos({
+    outpoints: [0, 1, 2, 3].map((vout) => ({ txid, vout })),
   })
-  const after = b.held[r.slot]?.since ?? b.created
   return vtxos.some(
     (v) =>
-      v.txid === r.txid &&
+      v.txid === txid &&
       scripts.includes(v.script) &&
-      v.value === r.amount &&
+      v.value === amount &&
       v.createdAt.getTime() >= (after - 1) * 1000 &&
       !v.assets?.length,
   )
 }
+export const checkOutput: Verify = (b, r) =>
+  matchingOutput(b.doc.network, b.doc.address, r.amount, r.txid, b.held[r.slot]?.since ?? b.created)
 const eligible = (b: Book, r: Report) =>
   !b.receipts.some((p) => p.txid === r.txid || p.who === r.who) &&
   (b.doc.mode === 'repeat' || (b.held[r.slot]?.who === r.who && !b.receipts.some((p) => p.slot === r.slot)))

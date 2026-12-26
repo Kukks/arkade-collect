@@ -21,9 +21,12 @@ export type Attempt = {
   access: string
   slot: number
   service: string
+  repeat?: boolean
   key: string
   payment: Payment
   phase: 'claiming' | 'pending' | 'sent' | 'declined'
+  started?: number
+  reported?: string
   txid?: string
   synced: boolean
 }
@@ -34,7 +37,8 @@ interface Data extends DBSchema {
 }
 
 let database: ReturnType<typeof openDB<Data>> | undefined
-const scope = 'arkade-collect-v1:' + (typeof location === 'undefined' ? 'test' : new URL('.', location.href).pathname)
+export const scope =
+  'arkade-collect-v1:' + (typeof location === 'undefined' ? 'test' : new URL('.', location.href).pathname)
 const db = () =>
   (database ??= openDB<Data>(scope, 1, {
     upgrade(database) {
@@ -95,15 +99,24 @@ export const attemptKey = (ref: string, slot: number) => ref + ':' + slot
 export const current = async (ref: string, slot: number) => (await db()).get('attempts', attemptKey(ref, slot))
 export const attempts = async () => (await db()).getAll('attempts')
 
-export async function writeAttempt(order: Attempt, previous?: Attempt) {
+export async function writeAttempt(order: Attempt, previous?: Attempt, receipt?: string) {
   const key = attemptKey(order.ref, order.slot)
-  const tx = (await db()).transaction('attempts', 'readwrite', { durability: 'strict' })
-  const old = await tx.store.get(key)
+  const tx = (await db()).transaction(['attempts', 'used'], 'readwrite', { durability: 'strict' })
+  const table = tx.objectStore('attempts')
+  const old = await table.get(key)
   requireValue(
-    old?.key === previous?.key && old?.phase === previous?.phase && old?.synced === previous?.synced,
+    old?.key === previous?.key &&
+      old?.phase === previous?.phase &&
+      old?.synced === previous?.synced &&
+      old?.reported === previous?.reported,
     'Another tab changed this payment. Check the latest status.',
   )
-  await tx.store.put(order, key)
+  if (receipt) {
+    const used = tx.objectStore('used')
+    requireValue(!(await used.get(receipt)), 'This transaction was already used for another payment.')
+    await used.add(key, receipt)
+  }
+  await table.put(order, key)
   await tx.done
   notify()
 }

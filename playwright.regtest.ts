@@ -27,7 +27,12 @@ export default defineConfig(config, {
         'pnpm exec vite build --outDir dist-regtest && pnpm exec vite preview --outDir dist-regtest --host 127.0.0.1 --port 4206 --strictPort',
       url: 'http://127.0.0.1:4206/',
       timeout: 120_000,
-      env: { ...common, VITE_WALLET_URL: 'http://127.0.0.1:3002', VITE_RELAYS: 'ws://localhost:7777' },
+      env: {
+        ...common,
+        VITE_WALLET_URL: 'http://127.0.0.1:3002',
+        VITE_APP_LINK_URL: 'http://127.0.0.1:3002',
+        VITE_RELAYS: 'ws://localhost:7777',
+      },
     },
   ],
 })

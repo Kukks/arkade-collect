@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, type Plugin } from 'vite'
 import { readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
 import tailwind from '@tailwindcss/vite'
+import { configuration } from './src/networks'
 
 const files: Record<string, string> = {
   'worker.min.js': 'tesseract.js/dist/worker.min.js',
@@ -27,10 +28,8 @@ function localOCR(): Plugin {
 }
 export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, process.cwd())
-  const origins = [
-    env.VITE_OPERATOR_URL || 'https://mutinynet.arkade.sh',
-    ...(env.VITE_RELAYS || 'wss://nostr.arkade.sh,wss://relay.damus.io').split(','),
-  ].map((s) => new URL(s).origin)
+  const { sites, relays } = configuration(env)
+  const origins = [...sites.map((s) => s.operatorUrl), ...relays].map((s) => new URL(s).origin)
   const policy =
     "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; worker-src 'self'; img-src 'self' data: blob:; font-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'self' " +
     origins.join(' ')

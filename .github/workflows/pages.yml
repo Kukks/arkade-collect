@@ -34,6 +34,7 @@ jobs:
           VITE_OPERATOR_URL: ${{ vars.VITE_OPERATOR_URL }}
           VITE_RELAYS: ${{ vars.VITE_RELAYS }}
           VITE_WALLET_URL: ${{ vars.VITE_WALLET_URL }}
+          VITE_APP_LINK_URL: ${{ vars.VITE_APP_LINK_URL }}
       - uses: actions/upload-pages-artifact@v4
         if: github.event_name == 'workflow_dispatch'
         with:

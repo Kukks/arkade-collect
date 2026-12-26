@@ -3,8 +3,10 @@ import { ArrowRight, Check, LoaderCircle, LockKeyhole, ReceiptText, Repeat, Rota
 import { cost, parseAmount, sats, shares, label } from './model'
 import { listen, parseLink, type Request, type Status } from './wire'
 import { type Attempt, changes, current } from './store'
-import { abandon, pay, sync } from './pay'
-import { network } from './settings'
+import { abandon, pay, sync, redirectService } from './pay'
+import { network, mainnet, appUrl, checkDestination, appPage, siteFor } from './settings'
+import { networkLabel } from './networks'
+import { openPayment, verifyPayment } from './handoff'
 import { alertText } from './ui'
 import type { Tools } from './main'
 
@@ -40,8 +42,9 @@ function Receipt({ r }: { r: Request }) {
     </details>
   )
 }
-export function Checkout({ path, tools }: { path: string; tools: Tools }) {
-  const { bus, account, connect } = tools
+export function Checkout({ path, tools, clearNotice }: { path: string; tools: Tools; clearNotice: () => void }) {
+  const { bus, account, connect, recipient } = tools
+  const [txid, enter] = useState<string>()
   const [r, load] = useState<Request>()
   const [state, update] = useState<Status>()
   const [slot, choose] = useState(0)
@@ -127,9 +130,13 @@ export function Checkout({ path, tools }: { path: string; tools: Tools }) {
   const canPay = account?.info.methods.includes('ark_pay')
   const different =
     account && (account.info.arkade.operatorPubkey !== doc.operator || account.info.network !== doc.network)
-  const own = account?.info.arkade.payoutAddress === doc.address
+  const own = recipient?.address === doc.address
+  const redirectPending = pending && order.service === redirectService
+  const direct =
+    !canPay && !needsSync && !pending && (!claiming || order.service === redirectService) ? appUrl : undefined
   async function run(action: () => Promise<unknown>) {
     if (busy) return
+    clearNotice()
     wait(true)
     warn('')
     try {
@@ -144,6 +151,7 @@ export function Checkout({ path, tools }: { path: string; tools: Tools }) {
     if (!account || !r || !part) return
     void run(async () => {
       if (doc.bill) sessionStorage.setItem('collect:share:' + r.id, String(slot))
+      if (!pending) await checkDestination(doc, [amount])
       const result = await pay(bus, account, r, slot, amount, again)
       another(false)
       if (result.phase === 'declined') warn('Payment declined or not sent. Check the wallet before retrying.')
@@ -178,6 +186,8 @@ export function Checkout({ path, tools }: { path: string; tools: Tools }) {
                 onClick={() => {
                   if (slot === i) return
                   setReady(false)
+                  clearNotice()
+                  enter(undefined)
                   show(undefined)
                   choose(i)
                   warn('')
@@ -237,11 +247,18 @@ export function Checkout({ path, tools }: { path: string; tools: Tools }) {
             </label>
           )}
           <div>
-            <h3>Pay to · {doc.network}</h3>
+            <h3>Pay to · {networkLabel(doc.network)}</h3>
             <code>{doc.address}</code>
           </div>
           {doc.network !== network || different ? (
-            <p role='alert'>This request uses a different network or operator.</p>
+            <div role='alert'>
+              This request uses a different network or operator.{' '}
+              {doc.network !== network && siteFor(doc.network) && (
+                <a className='text-btn' href={appPage('pay/' + path, doc.network)}>
+                  Switch to {networkLabel(doc.network)}
+                </a>
+              )}
+            </div>
           ) : closed ? (
             <p className='hint'>
               {state?.states[slot] === 'paid'
@@ -250,12 +267,67 @@ export function Checkout({ path, tools }: { path: string; tools: Tools }) {
             </p>
           ) : own ? (
             <p className='hint'>This is your receiving wallet. Share the link with someone else to get paid.</p>
-          ) : !account ? (
+          ) : redirectPending ? (
+            <div className='stack compact'>
+              <p className='notice'>
+                This payment may already have gone through. Check the original wallet. Enter its transaction ID to
+                verify the payment without sending again.
+              </p>
+              <label>
+                Transaction ID
+                <input
+                  autoComplete='off'
+                  value={txid ?? order.reported ?? ''}
+                  onChange={(e) => enter(e.target.value.trim())}
+                />
+              </label>
+              <button
+                className='secondary'
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    const result = await verifyPayment(order, txid ?? order.reported ?? '')
+                    await sync(bus, result)
+                  })
+                }
+              >
+                Check payment
+              </button>
+            </div>
+          ) : direct ? (
+            <>
+              <p className={mainnet ? 'notice' : 'small'}>
+                {mainnet ? 'This sends real bitcoin. ' : ''}Review the address, amount and fee in Arkade Wallet.{' '}
+                {doc.mode !== 'repeat' ? 'The creator needs Collect open.' : ''}
+              </p>
+              <button
+                className='primary'
+                disabled={busy || !ready || !amount}
+                onClick={() =>
+                  run(async () => {
+                    if (doc.bill) sessionStorage.setItem('collect:share:' + r.id, String(slot))
+                    await openPayment(bus, r, slot, amount, again)
+                  })
+                }
+              >
+                {busy ? 'Opening wallet…' : 'Pay ' + (amount ? sats(amount) + ' ' : '') + 'in Arkade'}
+                <ArrowRight />
+              </button>
+              <p className='small'>
+                Opens {new URL(direct).host}. Your transaction ID is visible to this site’s host on return.
+              </p>
+              {!account && !recipient && !claiming && (
+                <button className='secondary' onClick={connect} disabled={busy}>
+                  Connect to pay
+                </button>
+              )}
+            </>
+          ) : !account && !needsSync ? (
             <button className='primary' onClick={connect}>
               Connect to pay
               <ArrowRight />
             </button>
-          ) : !canPay ? (
+          ) : !canPay && !needsSync ? (
             <p className='hint'>This connection is read only. Disconnect and pair again from this page to pay.</p>
           ) : (
             !needsSync && (
@@ -286,7 +358,7 @@ export function Checkout({ path, tools }: { path: string; tools: Tools }) {
               </>
             )
           )}
-          {pending && !busy && (
+          {pending && !redirectPending && !busy && (
             <p className='hint'>
               A payment may already have gone through. Check the original wallet. Asking again keeps the same payment
               ID.

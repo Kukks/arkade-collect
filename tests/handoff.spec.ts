@@ -1,0 +1,192 @@
+import { test, expect, type Page } from '@playwright/test'
+import { generateSecretKey, getPublicKey } from 'nostr-tools/pure'
+import { ArkAddress, networks } from '@arkade-os/sdk'
+import { hex } from '@scure/base'
+import { setup } from './fixture'
+
+let site: Awaited<ReturnType<typeof setup>>
+test.beforeAll(async () => {
+  site = await setup(true)
+})
+test.afterAll(() => site?.close())
+const key = () => getPublicKey(generateSecretKey())
+
+// Use only the local test relay and ledger, even when exercising the production network selector.
+async function wallet(page: Page) {
+  const signer = key()
+  const address = new ArkAddress(hex.decode(site.operator), hex.decode(signer), networks.bitcoin.hrp).encode()
+  await page.route(/^https:\/\/(arkade\.money|arkade-wallet\.pages\.dev)\//, (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<p>Test wallet</p>' }),
+  )
+  await page.route(/^https:\/\/(arkade\.computer|mutinynet\.arkade\.sh)\//, async (route) => {
+    const url = new URL(route.request().url())
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ headers })
+    if (url.pathname === '/v1/info')
+      return route.fulfill({
+        headers,
+        json: {
+          network: url.hostname === 'arkade.computer' ? 'bitcoin' : 'mutinynet',
+          signerPubkey: '02' + site.operator,
+          vtxoMinAmount: '330',
+          vtxoMaxAmount: '50000000',
+        },
+      })
+    if (!url.pathname.endsWith('/vtxos')) return route.abort()
+    const reply = await page.request.get(new URL(site.url).origin + url.pathname + url.search)
+    await route.fulfill({ headers, json: await reply.json() })
+  })
+  return { address, pubkey: signer }
+}
+async function intent(page: Page, action: string, mainnet = true) {
+  await page.waitForURL((u) => u.host === (mainnet ? 'arkade.money' : 'arkade-wallet.pages.dev'))
+  const url = new URL(page.url())
+  expect(url.search).toBe('')
+  const uri = new URL(decodeURIComponent(url.hash.slice(1)))
+  expect(uri.protocol).toBe('web+arkade:')
+  expect(uri.host).toBe(action)
+  const callback = new URL(uri.searchParams.get('callback')!)
+  expect(callback.origin + callback.pathname).toBe(site.url)
+  expect(callback.search).toBe(mainnet ? '?network=bitcoin' : '')
+  expect(/^#return\/[0-9a-f]{32}$/.test(callback.hash)).toBe(true)
+  return { callback, request: uri.searchParams.get('request') }
+}
+async function start(page: Page) {
+  await page.getByRole('button', { name: 'Connect wallet', exact: true }).click()
+  await page.getByRole('button', { name: 'Open Arkade Wallet' }).click()
+}
+async function respond(page: Page, url: URL, fields: Record<string, string>) {
+  const result = new URL(url)
+  for (const [k, v] of Object.entries(fields)) result.searchParams.set(k, v)
+  await page.goto(result.href)
+}
+
+test('mainnet preserves drafts, enforces limits and verifies a redirected payment before reporting it', async ({
+  browser,
+  page,
+}) => {
+  const recipient = await wallet(page)
+  await page.goto(site.url)
+  await expect(page.getByText('Mutinynet · Test sats')).toBeVisible()
+  await page.getByRole('link', { name: 'Switch to Bitcoin mainnet' }).click()
+  await expect(page.getByText('Bitcoin mainnet · Real bitcoin')).toBeVisible()
+  const title = page.getByPlaceholder('e.g. Coffee beans')
+  const amount = page.getByLabel('Amount', { exact: true })
+  await title.fill('Morning coffee')
+  await amount.fill('300')
+  await start(page)
+  const connect = await intent(page, 'connect')
+  expect(connect.request).toBeNull()
+  await respond(page, connect.callback, recipient)
+  await expect(page.getByRole('dialog').locator('code')).toHaveText(recipient.address)
+  await page.getByRole('button', { name: 'Addresses match' }).click()
+  expect(page.url()).toBe(site.url + '?network=bitcoin#links')
+  await expect(title).toHaveValue('Morning coffee')
+  await expect(amount).toHaveValue('300')
+  const create = page.getByRole('button', { name: 'Create payment link' })
+  await create.click()
+  await expect(page.getByRole('alert')).toContainText('at least 330 sats')
+  await amount.fill('50000001')
+  await create.click()
+  await expect(page.getByRole('alert')).toContainText('up to 50,000,000 sats')
+  await amount.fill('600')
+  await create.click()
+  const link = await page.getByLabel('Share link').inputValue()
+  expect(link.startsWith(site.url + '?network=bitcoin#pay/')).toBe(true)
+  const guest = await browser.newPage({ viewport: { width: 360, height: 800 } })
+  await wallet(guest)
+  await guest.goto(link.replace('?network=bitcoin', ''))
+  await expect(guest.getByRole('alert')).toContainText('different network')
+  const pay = guest.getByRole('button', { name: 'Pay 600 sats in Arkade' })
+  await expect(pay).toHaveCount(0)
+  await guest.getByRole('link', { name: 'Switch to Bitcoin mainnet' }).click()
+  await expect(pay).toBeVisible()
+  expect(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await pay.click()
+  const send = await intent(guest, 'send')
+  const request = new URL(send.request!)
+  expect(request.protocol).toBe('bitcoin:')
+  expect(request.searchParams.get('amount')).toBe('0.00000600')
+  expect(request.searchParams.get('ark')).toBe(recipient.address)
+  const txid = key()
+  await respond(guest, send.callback, { status: 'sent', txid })
+  await expect(guest.getByText(/No matching payment yet/)).toBeVisible()
+  expect(guest.url() === link).toBe(true)
+  await expect(pay).toHaveCount(0)
+  await expect(guest.getByLabel('Transaction ID')).toHaveValue(txid)
+  const payment = { address: recipient.address, amount: 600, id: key(), label: 'Coffee' }
+  const createdAt = String(Math.floor(Date.now() / 1000))
+  site.ledger.set(txid, { payment: { ...payment, amount: 601 }, createdAt })
+  await guest.getByRole('button', { name: 'Check payment' }).click()
+  await expect(guest.getByRole('alert').last()).toContainText('No matching payment')
+  site.ledger.set(txid, { payment, createdAt })
+  await guest.getByRole('button', { name: 'Check payment' }).click()
+  await expect(guest.getByText('Payment sent')).toBeVisible()
+  await expect(guest.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByText('600 sats received · 1 payment')).toBeVisible()
+  await respond(guest, send.callback, { status: 'sent', txid })
+  await expect(guest.getByRole('alert')).toContainText('already been used')
+  await guest.context().close()
+})
+
+test('callbacks are network-bound, single use and require explicit address confirmation', async ({ page }) => {
+  const recipient = await wallet(page)
+  await page.goto(site.url + '?network=unknown')
+  await expect(page.getByRole('alert')).toContainText('Unsupported network')
+  await page.goto(site.url + '?network=bitcoin&network=mutinynet')
+  await expect(page.getByRole('alert')).toContainText('Unsupported network')
+  await page.goto(site.url + '#split')
+  await start(page)
+  const { callback } = await intent(page, 'connect', false)
+  const other = new URL(callback)
+  other.searchParams.set('network', 'bitcoin')
+  await respond(page, other, recipient)
+  await expect(page.getByRole('alert')).toContainText('expired')
+  await respond(page, callback, recipient)
+  await expect(page.getByRole('alert')).toContainText('does not match')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await start(page)
+  const retry = await intent(page, 'connect', false)
+  await respond(page, retry.callback, { error: 'denied' })
+  await expect(page.getByRole('alert')).toContainText('cancelled')
+  expect(page.url()).toBe(site.url + '#split')
+})
+
+test('a denied payment can be retried, a missing ID cannot initiate a second payment', async ({ browser, page }) => {
+  const recipient = await wallet(page)
+  await page.goto(site.url + '?network=bitcoin#links')
+  await start(page)
+  await respond(page, (await intent(page, 'connect')).callback, recipient)
+  await page.getByRole('button', { name: 'Addresses match' }).click()
+  await page.getByRole('button', { name: 'Reusable' }).click()
+  await page.getByPlaceholder('e.g. Coffee beans').fill('Tea')
+  await page.getByLabel('Amount', { exact: true }).fill('1000')
+  await page.getByRole('button', { name: 'Create payment link' }).click()
+  const guest = await browser.newPage()
+  await wallet(guest)
+  const url = await page.getByLabel('Share link').inputValue()
+  await guest.goto(url)
+  const pay = guest.getByRole('button', { name: 'Pay 1,000 sats in Arkade' })
+  await pay.click()
+  await respond(guest, (await intent(guest, 'send')).callback, { error: 'denied' })
+  await expect(guest.getByRole('alert')).toContainText('declined')
+  await pay.click()
+  await respond(guest, (await intent(guest, 'send')).callback, { status: 'sent' })
+  await expect(guest.getByRole('alert')).toContainText('No transaction ID')
+  await guest.reload()
+  await expect(guest.getByRole('button', { name: 'Check payment' })).toBeVisible()
+  await expect(pay).toHaveCount(0)
+  const txid = key()
+  const payment = { address: recipient.address, amount: 1000, id: key(), label: 'Tea' }
+  site.ledger.set(txid, { payment, createdAt: String(Math.floor(Date.now() / 1000)) })
+  await guest.getByLabel('Transaction ID').fill(txid)
+  await guest.getByRole('button', { name: 'Check payment' }).click()
+  await guest.getByRole('button', { name: 'Pay again' }).click()
+  await pay.click()
+  // Even a plausible timestamp cannot make a previous payment count twice.
+  site.ledger.set(txid, { payment, createdAt: String(Math.floor(Date.now() / 1000)) })
+  await respond(guest, (await intent(guest, 'send')).callback, { status: 'sent', txid })
+  await expect(guest.getByRole('alert')).toContainText('already used')
+  await expect(pay).toHaveCount(0)
+  await guest.context().close()
+})

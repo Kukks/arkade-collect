@@ -73,6 +73,33 @@ svg.lucide {
 .top {
   border-bottom: 1px solid var(--faint);
 }
+.chain {
+  background: #e6f4eb;
+  color: #15563e;
+  font-size: 14px;
+  font-weight: 600;
+}
+.chain.real {
+  background: #ffebd4;
+  color: #873907;
+}
+.chain .line {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding-block: 6px;
+}
+.chain a {
+  text-align: right;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.notice {
+  padding: 15px;
+  border-radius: 12px;
+  background: #fff3dd;
+  color: #783c17;
+}
 .bar,
 .line,
 .actions,
@@ -924,6 +951,9 @@ details[open] summary {
   }
 }
 @media (max-width: 430px) {
+  .chain {
+    font-size: 12px;
+  }
   .shell,
   main.shell {
     width: 90%;

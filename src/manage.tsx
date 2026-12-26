@@ -7,6 +7,7 @@ import { publish, verifyReceipt } from './host'
 import { shareUrl } from './wire'
 import { Ticket } from './ticket'
 import type { Tools } from './main'
+import { mainnet } from './settings'
 
 export function ShareProgress({ b }: { b: Book }) {
   const parts = shares(b.doc)
@@ -88,6 +89,12 @@ export function Manage({ tools, b }: { tools: Tools; b: Book }) {
             )}
           </span>
           <h1 className='mt-3'>{b.doc.title}</h1>
+          {mainnet && (
+            <p className='small'>
+              Verify the payment in your wallet before handing over goods. An output match alone cannot identify the
+              payer.
+            </p>
+          )}
           <p>
             {sats(collected(b))} received · {b.receipts.length} {b.receipts.length === 1 ? 'payment' : 'payments'}
           </p>

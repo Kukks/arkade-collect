@@ -3,6 +3,7 @@ import { v2 as nip44 } from 'nostr-tools/nip44'
 import { hex } from '@scure/base'
 import type { EventBus } from '@arkade-os/connect'
 import { checkInvoice, isKey, requireValue, type Invoice } from './model'
+import { appPage } from './settings'
 
 export const kind = { invoice: 7851, status: 7852, report: 7853, claim: 27851, grant: 27852 } as const
 export const secret = () => hex.encode(generateSecretKey())
@@ -17,8 +18,8 @@ export function parseLink(text: string): Link {
   pub(parts[1])
   return { id: parts[0], view: parts[1] }
 }
-export function shareUrl(r: Link) {
-  return location.origin + location.pathname + '#pay/' + r.id + '.' + r.view
+export function shareUrl(r: Request) {
+  return appPage('pay/' + r.id + '.' + r.view, r.doc.network)
 }
 
 export function seal(type: number, key: string, to: string, data: object, ref?: string) {

@@ -10,6 +10,47 @@ import { book, current, status } from '../src/store'
 import { prepare, publish, serve } from '../src/host'
 import { decodeInvoice, secret, pub, kind, listen } from '../src/wire'
 import { pay, sync, type Wallet } from '../src/pay'
+import { configuration } from '../src/networks'
+import { links } from '../src/handoff'
+
+describe('wallet links', () => {
+  it('pins web destinations to their operator and does not inherit them for a custom operator', () => {
+    const both = configuration({ VITE_RELAYS: 'wss://relay.example' })
+    expect(both.sites.map((s) => s.network)).toEqual(['mutinynet', 'bitcoin'])
+    expect(configuration({ VITE_NETWORK: 'bitcoin' }).sites).toEqual([both.sites[1]])
+    expect(
+      configuration({ VITE_NETWORK: 'bitcoin', VITE_OPERATOR_URL: 'https://other.example' }).sites[0].appUrl,
+    ).toBeUndefined()
+    for (const url of [
+      'http://wallet.example',
+      'https://user@wallet.example',
+      'https://wallet.example/?callback=other',
+      'javascript:alert(1)',
+    ]) {
+      expect(() => configuration({ VITE_APP_LINK_URL: url })).toThrow()
+    }
+  })
+  it('wraps the same installed-wallet intent for the web and preserves the exact amount and callback', () => {
+    const wallet = 'https://wallet.example/home/'
+    const callback = 'https://app.example/project/?network=bitcoin#return/' + pub(secret()).slice(0, 32)
+    const connect = links(wallet, callback)
+    expect(new URL(connect.installed).host).toBe('connect')
+    for (const [amount, decimal] of [
+      [1, '0.00000001'],
+      [50000000, '0.50000000'],
+      [100000001, '1.00000001'],
+    ] as const) {
+      const { web, installed } = links(wallet, callback, { address: 'example', amount })
+      expect(web.split('#')[0]).toBe(wallet)
+      expect(decodeURIComponent(new URL(web).hash.slice(1))).toBe(installed)
+      const uri = new URL(installed)
+      expect(uri.host).toBe('send')
+      expect(uri.protocol).toBe('web+arkade:')
+      expect(uri.searchParams.get('callback')).toBe(callback)
+      expect(uri.searchParams.get('request')).toBe('bitcoin:?ark=example&amount=' + decimal)
+    }
+  })
+})
 
 function relay() {
   const hooks = new Set<(e: Event) => void>()
