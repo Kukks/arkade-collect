@@ -1,0 +1,313 @@
+import { useEffect, useState } from 'react'
+import { ArrowRight, Check, LoaderCircle, LockKeyhole, ReceiptText, Repeat, RotateCcw } from 'lucide-react'
+import { cost, parseAmount, sats, shares, label } from './model'
+import { listen, parseLink, type Request, type Status } from './wire'
+import { type Attempt, changes, current } from './store'
+import { abandon, pay, sync } from './pay'
+import { network } from './settings'
+import { alertText } from './ui'
+import type { Tools } from './main'
+
+function Receipt({ r }: { r: Request }) {
+  const bill = r.doc.bill
+  if (!bill?.items.length) return null
+  const money = bill.unit === 'money'
+  return (
+    <details>
+      <summary>View {bill.items.length} receipt items</summary>
+      <ul className='rows'>
+        {bill.items.map((row, i) => (
+          <li key={i} className='line'>
+            <span>
+              {row.name}
+              <small>{row.people.map((n) => bill.people[n]).join(' · ')}</small>
+            </span>
+            <b>{cost(row.price, money)}</b>
+          </li>
+        ))}
+        {bill.extra > 0 && (
+          <li className='line'>
+            <span>Tax and tip</span>
+            <b>{cost(bill.extra, money)}</b>
+          </li>
+        )}
+        <li className='line'>
+          <span>Bill total</span>
+          <b>{sats(r.doc.total)}</b>
+        </li>
+      </ul>
+      {money && <p className='small'>Prices are weights. The organizer supplied the total in sats.</p>}
+    </details>
+  )
+}
+export function Checkout({ path, tools }: { path: string; tools: Tools }) {
+  const { bus, account, connect } = tools
+  const [r, load] = useState<Request>()
+  const [state, update] = useState<Status>()
+  const [slot, choose] = useState(0)
+  const [text, change] = useState('')
+  const [order, show] = useState<Attempt>()
+  const [ready, setReady] = useState(false)
+  const [again, another] = useState(false)
+  const [error, warn] = useState('')
+  const [busy, wait] = useState(false)
+  useEffect(() => {
+    try {
+      const link = parseLink(path)
+      const timer = setTimeout(
+        () => warn('Request unavailable. Check the link or ask the creator to republish it.'),
+        12000,
+      )
+      const stop = listen(
+        bus,
+        link,
+        (req) => {
+          clearTimeout(timer)
+          warn('')
+          load(req)
+          if (!req.doc.bill) return choose(0)
+          const previous = sessionStorage.getItem('collect:share:' + req.id)
+          const index = previous === null ? -1 : Number(previous)
+          const part = shares(req.doc)[index]
+          choose(part && !part.mine ? index : -1)
+        },
+        update,
+      )
+      return () => {
+        stop()
+        clearTimeout(timer)
+      }
+    } catch {
+      warn('This payment link is incomplete. Ask for the full link.')
+    }
+  }, [path, bus])
+  useEffect(() => {
+    if (!r || slot < 0) return
+    let active = true
+    async function refresh() {
+      try {
+        const a = await current(r!.id, slot)
+        if (!active) return
+        show(a)
+        setReady(true)
+        if (a && a.phase !== 'declined' && r!.doc.total === 0) change(String(a.payment.amount))
+      } catch {
+        warn('Browser storage is required to pay safely.')
+      }
+    }
+    void refresh()
+    changes.addEventListener('change', refresh)
+    return () => {
+      active = false
+      changes.removeEventListener('change', refresh)
+    }
+  }, [r, slot])
+  if (!r)
+    return (
+      <section className='checkout stack'>
+        {error ? (
+          <p role='alert'>{error}</p>
+        ) : (
+          <p className='flex gap-2'>
+            <LoaderCircle className='spin' />
+            Opening request from Nostr…
+          </p>
+        )}
+      </section>
+    )
+  const { doc } = r
+  const parts = shares(doc)
+  const part = parts[slot]
+  const amount = part?.amount || parseAmount(text)
+  const sent = order?.phase === 'sent'
+  const pending = order?.phase === 'pending'
+  const claiming = order?.phase === 'claiming'
+  const needsSync = !!order && !order.synced && (sent || order.phase === 'declined')
+  const closed = state?.states[slot] === 'paid' || (state?.states[slot] === 'held' && !claiming && !pending)
+  const canPay = account?.info.methods.includes('ark_pay')
+  const different =
+    account && (account.info.arkade.operatorPubkey !== doc.operator || account.info.network !== doc.network)
+  const own = account?.info.arkade.payoutAddress === doc.address
+  async function run(action: () => Promise<unknown>) {
+    if (busy) return
+    wait(true)
+    warn('')
+    try {
+      await action()
+    } catch (e) {
+      warn(alertText(e))
+    } finally {
+      wait(false)
+    }
+  }
+  function send() {
+    if (!account || !r || !part) return
+    void run(async () => {
+      if (doc.bill) sessionStorage.setItem('collect:share:' + r.id, String(slot))
+      const result = await pay(bus, account, r, slot, amount, again)
+      another(false)
+      if (result.phase === 'declined') warn('Payment declined or not sent. Check the wallet before retrying.')
+    })
+  }
+  return (
+    <section className='checkout stack'>
+      <header className='text-center'>
+        <div className='stamp mx-auto'>{sent && !again ? <Check /> : <ReceiptText />}</div>
+        <span className='eyebrow'>{label(doc.mode)}</span>
+        <h1>{doc.title}</h1>
+        {doc.bill && <p>Bill total · {sats(doc.total)}</p>}
+      </header>
+      <Receipt r={r} />
+      {doc.bill && (
+        <div className='stack compact'>
+          <h3>Choose your share</h3>
+          {parts.map((p, i) => {
+            const status = p.mine
+              ? 'Host'
+              : state?.states[i] === 'paid'
+                ? 'Paid'
+                : state?.states[i] === 'held'
+                  ? 'Reserved'
+                  : ''
+            return (
+              <button
+                className='part'
+                key={i}
+                disabled={busy || p.mine}
+                aria-pressed={i === slot}
+                onClick={() => {
+                  if (slot === i) return
+                  setReady(false)
+                  show(undefined)
+                  choose(i)
+                  warn('')
+                  another(false)
+                }}
+              >
+                <span>{p.name}</span>
+                <b>
+                  {status && <small>{status}</small>}
+                  {sats(p.amount)}
+                </b>
+              </button>
+            )
+          })}
+        </div>
+      )}
+      {!part ? null : sent && !again ? (
+        <div className='success stack compact'>
+          <h2>Payment sent</h2>
+          <strong>{sats(order.payment.amount)}</strong>
+          <details>
+            <summary>Transaction ID</summary>
+            <code>{order.txid}</code>
+          </details>
+          {doc.mode === 'repeat' && order.synced && (
+            <button
+              className='secondary'
+              onClick={() => {
+                another(true)
+                change('')
+                warn('')
+              }}
+            >
+              <Repeat />
+              Pay again
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          {part.amount ? (
+            <div className='pay-cost'>{sats(part.amount)}</div>
+          ) : (
+            <label>
+              Amount
+              <span className='amount'>
+                <input
+                  inputMode='numeric'
+                  aria-label='Payment amount'
+                  placeholder='0'
+                  value={text}
+                  readOnly={busy || claiming || pending}
+                  onChange={(e) => change(e.target.value)}
+                />
+                <span>sats</span>
+              </span>
+            </label>
+          )}
+          <div>
+            <h3>Pay to · {doc.network}</h3>
+            <code>{doc.address}</code>
+          </div>
+          {doc.network !== network || different ? (
+            <p role='alert'>This request uses a different network or operator.</p>
+          ) : closed ? (
+            <p className='hint'>
+              {state?.states[slot] === 'paid'
+                ? 'This request has already been paid.'
+                : 'Another payer reserved this request.'}
+            </p>
+          ) : own ? (
+            <p className='hint'>This is your receiving wallet. Share the link with someone else to get paid.</p>
+          ) : !account ? (
+            <button className='primary' onClick={connect}>
+              Connect to pay
+              <ArrowRight />
+            </button>
+          ) : !canPay ? (
+            <p className='hint'>This connection is read only. Disconnect and pair again from this page to pay.</p>
+          ) : (
+            !needsSync && (
+              <>
+                <p className='small flex items-start gap-2'>
+                  <LockKeyhole />
+                  Check the full address, amount and fee in your wallet.{' '}
+                  {doc.mode !== 'repeat' ? 'The creator needs Collect open.' : ''}
+                </p>
+                <button className='primary' disabled={busy || !ready || !amount} onClick={send}>
+                  {busy ? (
+                    <>
+                      <LoaderCircle className='spin' />
+                      {claiming ? 'Reserving…' : 'Check your wallet…'}
+                    </>
+                  ) : pending ? (
+                    <>
+                      <RotateCcw />
+                      Ask again with same ID
+                    </>
+                  ) : (
+                    <>
+                      Pay {amount ? sats(amount) : ''}
+                      <ArrowRight />
+                    </>
+                  )}
+                </button>
+              </>
+            )
+          )}
+          {pending && !busy && (
+            <p className='hint'>
+              A payment may already have gone through. Check the original wallet. Asking again keeps the same payment
+              ID.
+            </p>
+          )}
+          {claiming && !busy && (
+            <button className='secondary' onClick={() => run(() => abandon(bus, order))}>
+              Cancel reservation
+            </button>
+          )}
+        </>
+      )}
+      {needsSync && (
+        <>
+          <p className='hint'>The relay has not accepted the update. Sending the update again will not move funds.</p>
+          <button className='secondary' disabled={busy} onClick={() => run(() => sync(bus, order))}>
+            Resend update
+          </button>
+        </>
+      )}
+      {error && <p role='alert'>{error}</p>}
+    </section>
+  )
+}

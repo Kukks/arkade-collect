@@ -1,0 +1,7 @@
+packages:
+  - '.'
+onlyBuiltDependencies:
+  - '@arkade-os/sdk'
+  - esbuild
+ignoredBuiltDependencies:
+  - tesseract.js

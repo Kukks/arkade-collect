@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-test/
+dist-regtest/
+test-results/
+test-results-regtest/
+playwright-report/
+.env*
+!.env.example
+*.tsbuildinfo
