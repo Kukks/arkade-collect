@@ -4,8 +4,15 @@ import { cost, parseAmount, readItems, type Bill } from './model'
 import { Modal } from './ui'
 import { scan } from './scan'
 
-type Row = { name: string; price: string; people: number[] }
-export type Table = { people: string[]; includeMe: boolean; items: Row[]; extra: string; money: boolean }
+type Row = { name: string; price: string; people: number[]; payer?: number }
+export type Table = {
+  people: string[]
+  includeMe: boolean
+  items: Row[]
+  extra: string
+  money: boolean
+  addresses?: string[]
+}
 const indices = (n: number) => Array.from({ length: n }, (_, i) => i)
 export const initial: Table = {
   people: ['Me', 'Guest 1', 'Guest 2'],
@@ -34,8 +41,11 @@ export function People({ t, set }: { t: Table; set: (v: Table) => void }) {
     set({
       ...t,
       people: [...t.people, 'Guest ' + n],
+      addresses: t.addresses && [...t.addresses, ''],
       items: t.items.map((item) =>
-        item.people.length === t.people.length ? { ...item, people: [...item.people, t.people.length] } : item,
+        item.people.length === t.people.length && (!t.addresses || !item.price)
+          ? { ...item, people: [...item.people, t.people.length] }
+          : item,
       ),
     })
   }
@@ -43,8 +53,10 @@ export function People({ t, set }: { t: Table; set: (v: Table) => void }) {
     set({
       ...t,
       people: t.people.filter((_, k) => k !== i),
+      addresses: t.addresses?.filter((_, k) => k !== i),
       items: t.items.map((item) => ({
         ...item,
+        payer: item.payer === undefined || item.payer === i ? undefined : item.payer > i ? item.payer - 1 : item.payer,
         people: item.people.filter((k) => k !== i).map((k) => (k > i ? k - 1 : k)),
       })),
     })
@@ -66,7 +78,13 @@ export function People({ t, set }: { t: Table; set: (v: Table) => void }) {
               value={name}
               onFocus={(e) => e.target.select()}
               maxLength={24}
-              onChange={(e) => set({ ...t, people: t.people.map((p, j) => (j === i ? e.target.value : p)) })}
+              onChange={(e) =>
+                set({
+                  ...t,
+                  people: t.people.map((p, j) => (j === i ? e.target.value : p)),
+                  addresses: t.addresses?.map((address, j) => (i === j ? '' : address)),
+                })
+              }
             />
             {t.people.length > 2 && !(t.includeMe && i === 0) && (
               <button type='button' className='icon' aria-label={'Remove ' + name} onClick={() => remove(i)}>
@@ -76,10 +94,12 @@ export function People({ t, set }: { t: Table; set: (v: Table) => void }) {
           </div>
         ))}
       </div>
-      <label className='check'>
-        <input type='checkbox' checked={t.includeMe} onChange={(e) => set({ ...t, includeMe: e.target.checked })} />
-        Exclude my share ({t.people[0] || 'first person'}) from the request
-      </label>
+      {!t.addresses && (
+        <label className='check'>
+          <input type='checkbox' checked={t.includeMe} onChange={(e) => set({ ...t, includeMe: e.target.checked })} />
+          Exclude my share ({t.people[0] || 'first person'}) from the request
+        </label>
+      )}
     </div>
   )
 }
@@ -157,6 +177,7 @@ function Import({ money, add, close }: { money: boolean; add: (rows: Row[]) => v
 }
 
 export function Items({ t, set }: { t: Table; set: (t: Table) => void }) {
+  const group = !!t.addresses
   const [show, open] = useState(false)
   const all = indices(t.people.length)
   const update = (i: number, patch: Partial<Row>) =>
@@ -169,16 +190,18 @@ export function Items({ t, set }: { t: Table; set: (t: Table) => void }) {
   return (
     <div className='stack compact'>
       <div className='line'>
-        <span className='field-label'>Receipt items</span>
+        <span className='field-label'>{group ? 'Expenses' : 'Receipt items'}</span>
         <button className='text-btn' type='button' onClick={() => open(true)}>
           <Camera />
           Import receipt
         </button>
       </div>
-      <label className='check'>
-        <input type='checkbox' checked={t.money} onChange={(e) => set({ ...t, money: e.target.checked })} />
-        My receipt uses decimal prices instead of sats
-      </label>
+      {!group && (
+        <label className='check'>
+          <input type='checkbox' checked={t.money} onChange={(e) => set({ ...t, money: e.target.checked })} />
+          My receipt uses decimal prices instead of sats
+        </label>
+      )}
       {t.money && (
         <p className='small'>Enter the full bill in sats below. Each person pays in proportion to their items.</p>
       )}
@@ -186,9 +209,9 @@ export function Items({ t, set }: { t: Table; set: (t: Table) => void }) {
         <div className='item stack compact' key={i}>
           <div className='item-line'>
             <input
-              aria-label={'Item ' + (i + 1)}
+              aria-label={(group ? 'Expense ' : 'Item ') + (i + 1)}
               value={item.name}
-              placeholder='Item name'
+              placeholder={group ? 'e.g. Taxi' : 'Item name'}
               maxLength={48}
               onChange={(e) => update(i, { name: e.target.value })}
             />
@@ -214,6 +237,26 @@ export function Items({ t, set }: { t: Table; set: (t: Table) => void }) {
               <Trash2 />
             </button>
           </div>
+          {group && (
+            <>
+              <label>
+                Paid by
+                <select
+                  aria-label={'Paid by ' + (i + 1)}
+                  value={item.payer ?? ''}
+                  onChange={(e) => update(i, { payer: e.target.value === '' ? undefined : Number(e.target.value) })}
+                >
+                  <option value=''>Choose a person</option>
+                  {t.people.map((person, j) => (
+                    <option key={j} value={j}>
+                      {person || 'Person ' + (j + 1)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <span className='field-label'>Split between</span>
+            </>
+          )}
           <div className='chips'>
             {t.people.map((name, j) => {
               const chosen = item.people.includes(j)
@@ -243,18 +286,22 @@ export function Items({ t, set }: { t: Table; set: (t: Table) => void }) {
         onClick={() => set({ ...t, items: [...t.items, { name: '', price: '', people: all }] })}
       >
         <Plus />
-        Add item
+        {group ? 'Add expense' : 'Add item'}
       </button>
-      <label>
-        Tax and tip · optional
-        <input
-          inputMode={t.money ? 'decimal' : 'numeric'}
-          value={t.extra}
-          placeholder={t.money ? '0.00' : '0 sats'}
-          onChange={(e) => set({ ...t, extra: e.target.value })}
-        />
-      </label>
-      <p className='small'>Shared extras follow item totals. Whole sats add up exactly.</p>
+      {!group && (
+        <>
+          <label>
+            Tax and tip · optional
+            <input
+              inputMode={t.money ? 'decimal' : 'numeric'}
+              value={t.extra}
+              placeholder={t.money ? '0.00' : '0 sats'}
+              onChange={(e) => set({ ...t, extra: e.target.value })}
+            />
+          </label>
+          <p className='small'>Shared extras follow item totals. Whole sats add up exactly.</p>
+        </>
+      )}
       {show && <Import money={t.money} close={() => open(false)} add={add} />}
     </div>
   )

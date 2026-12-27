@@ -5,7 +5,16 @@ import { matchFilter } from 'nostr-tools/filter'
 import { ArkAddress, networks } from '@arkade-os/sdk'
 import { ConnectError, type EventBus, type Info } from '@arkade-os/connect'
 import { hex } from '@scure/base'
-import { allocate, shares, parseAmount, readItems, type Bill, type Draft } from '../src/model'
+import {
+  allocate,
+  shares,
+  parseAmount,
+  readItems,
+  groupBalances,
+  destination,
+  type Bill,
+  type Draft,
+} from '../src/model'
 import { book, current, status } from '../src/store'
 import { prepare, publish, serve } from '../src/host'
 import { decodeInvoice, secret, pub, kind, listen } from '../src/wire'
@@ -89,6 +98,38 @@ function wallet(send: Wallet['pay'] = async () => secret()): Wallet {
   }
 }
 describe('split math', () => {
+  it('nets different payers across subsets before rounding and validates each destination', async () => {
+    const items = [
+      { name: 'Train', price: 901, payer: 0, people: [0, 1, 2] },
+      { name: 'Hotel', price: 1199, payer: 1, people: [1, 2] },
+    ]
+    const group = { ...draft, mode: 'group' as const, total: 2100, bill: { ...bill, includeMe: false, items } }
+    expect(groupBalances(group).map((b) => b.net)).toEqual([601, 299, -900])
+    expect(shares(group).map((p) => p.amount)).toEqual([601, 299])
+    const a = address(),
+      b = address()
+    const create = (destinations: string[]) => prepare({ ...group, destinations }, { ...recipient, address: '' })
+    const r = await create([a, b, ''])
+    expect(destination(r.doc, 0)).toEqual(a)
+    expect(destination(r.doc, 1)).toEqual(b)
+    expect(() => destination(r.doc, 2)).toThrow()
+    for (const invalid of [
+      [a, a, ''],
+      [a, '', ''],
+      [a, b, a],
+      [a, b],
+      [a, new ArkAddress(hex.decode(pub(secret())), hex.decode(pub(secret())), networks.regtest.hrp).encode(), ''],
+    ]) {
+      await expect(create(invalid)).rejects.toThrow()
+    }
+    expect(() =>
+      shares({ ...group, bill: { ...group.bill, items: items.map((item) => ({ ...item, payer: 3 })) } }),
+    ).toThrow()
+    expect(() => shares({ ...group, total: 2101 })).toThrow()
+    expect(
+      shares({ ...group, bill: { ...group.bill, items: items.map((item) => ({ ...item, people: [item.payer] })) } }),
+    ).toEqual([])
+  })
   it('conserves every sat with equal, weighted, and large uneven splits', () => {
     expect(allocate(100, [1, 1, 1])).toEqual([34, 33, 33])
     for (const n of [1, 11, 101, 2245376, 2_100_000_000_000_000]) {

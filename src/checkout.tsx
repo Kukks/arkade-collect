@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, Check, LoaderCircle, LockKeyhole, ReceiptText, Repeat, RotateCcw } from 'lucide-react'
-import { cost, parseAmount, sats, shares, label } from './model'
+import { cost, parseAmount, sats, shares, label, destination } from './model'
 import { listen, parseLink, type Request, type Status } from './wire'
 import { type Attempt, changes, current } from './store'
 import { abandon, pay, sync, redirectService } from './pay'
@@ -16,12 +16,15 @@ function Receipt({ r }: { r: Request }) {
   const money = bill.unit === 'money'
   return (
     <details>
-      <summary>View {bill.items.length} receipt items</summary>
+      <summary>
+        View {bill.items.length} {r.doc.mode === 'group' ? 'expenses' : 'receipt items'}
+      </summary>
       <ul className='rows'>
         {bill.items.map((row, i) => (
           <li key={i} className='line'>
             <span>
               {row.name}
+              {r.doc.mode === 'group' && row.payer !== undefined && <small>Paid by {bill.people[row.payer]}</small>}
               <small>{row.people.map((n) => bill.people[n]).join(' · ')}</small>
             </span>
             <b>{cost(row.price, money)}</b>
@@ -130,7 +133,8 @@ export function Checkout({ path, tools, clearNotice }: { path: string; tools: To
   const canPay = account?.info.methods.includes('ark_pay')
   const different =
     account && (account.info.arkade.operatorPubkey !== doc.operator || account.info.network !== doc.network)
-  const own = recipient?.address === doc.address
+  const address = part ? destination(doc, slot) : undefined
+  const own = !!address && recipient?.address === address
   const redirectPending = pending && order.service === redirectService
   const direct =
     !canPay && !needsSync && !pending && (!claiming || order.service === redirectService) ? appUrl : undefined
@@ -168,7 +172,7 @@ export function Checkout({ path, tools, clearNotice }: { path: string; tools: To
       <Receipt r={r} />
       {doc.bill && (
         <div className='stack compact'>
-          <h3>Choose your share</h3>
+          <h3>{doc.mode === 'group' ? 'Choose a transfer' : 'Choose your share'}</h3>
           {parts.map((p, i) => {
             const status = p.mine
               ? 'Host'
@@ -247,8 +251,10 @@ export function Checkout({ path, tools, clearNotice }: { path: string; tools: To
             </label>
           )}
           <div>
-            <h3>Pay to · {networkLabel(doc.network)}</h3>
-            <code>{doc.address}</code>
+            <h3>
+              Pay {part.creditor !== undefined ? doc.bill?.people[part.creditor] : 'to'} · {networkLabel(doc.network)}
+            </h3>
+            <code>{address}</code>
           </div>
           {doc.network !== network || different ? (
             <div role='alert'>

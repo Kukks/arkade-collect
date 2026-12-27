@@ -35,7 +35,7 @@ export function divided(draft: Draft) {
   }
 }
 export function Ticket({ draft, code, paid = false }: { draft: Draft; code?: string; paid?: boolean }) {
-  const isBill = draft.mode === 'split'
+  const isBill = draft.mode === 'split' || draft.mode === 'group'
   const parts: Share[] = isBill ? divided(draft) : []
   const due = isBill ? parts.reduce((s, n) => (n.mine ? s : s + n.amount), 0) : draft.total
   const valid = Number.isSafeInteger(due) && due > 0
@@ -60,12 +60,14 @@ export function Ticket({ draft, code, paid = false }: { draft: Draft; code?: str
           </div>
           {isBill && (
             <span className='small'>
-              {parts.length
-                ? 'To collect from ' +
-                  parts.filter((p) => !p.mine).length +
-                  ' ' +
-                  (parts.filter((p) => !p.mine).length === 1 ? 'person' : 'people')
-                : 'To collect'}
+              {draft.mode === 'group'
+                ? 'To settle'
+                : parts.length
+                  ? 'To collect from ' +
+                    parts.filter((p) => !p.mine).length +
+                    ' ' +
+                    (parts.filter((p) => !p.mine).length === 1 ? 'person' : 'people')
+                  : 'To collect'}
             </span>
           )}
         </div>
@@ -74,7 +76,7 @@ export function Ticket({ draft, code, paid = false }: { draft: Draft; code?: str
           <QR value={code} />
         ) : isBill ? (
           <div className='breakdown'>
-            {draft.bill?.people.map((p, i) => (
+            {(draft.mode === 'group' ? parts.map((part) => part.name) : draft.bill?.people)?.map((p, i) => (
               <div className='line' key={i}>
                 <span>{p || 'Person ' + (i + 1)}</span>
                 <b>{parts[i] ? sats(parts[i].amount) : '—'}</b>

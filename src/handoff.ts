@@ -6,6 +6,7 @@ import { begin, pendingPayment, redirectService } from './pay'
 import { matchingOutput } from './host'
 import { now, type Request } from './wire'
 import type { Table } from './receipt'
+import type { Group } from './group'
 import type { EventBus } from '@arkade-os/connect'
 
 export type Editor = {
@@ -16,6 +17,7 @@ export type Editor = {
   flex: boolean
   itemized: boolean
   table: Table
+  group?: Group
 }
 type Intent = { action: 'connect'; editor?: Editor } | { action: 'send'; ref: string; slot: number; paymentId: string }
 

@@ -30,10 +30,13 @@ export async function operator() {
   return { network, operator: toXOnlySignerHex(remote.signerPubkey), min, max }
 }
 
-export async function checkDestination(recipient: Pick<Invoice, 'network' | 'operator'>, amounts: number[]) {
+export async function checkDestination(
+  recipient: Pick<Invoice, 'network' | 'operator'> | undefined,
+  amounts: number[],
+) {
   const op = await operator()
   requireValue(
-    op.network === recipient.network && op.operator === recipient.operator,
+    !recipient || (op.network === recipient.network && op.operator === recipient.operator),
     'This address uses a different network or operator.',
   )
   for (const amount of amounts) {
@@ -41,4 +44,5 @@ export async function checkDestination(recipient: Pick<Invoice, 'network' | 'ope
     requireValue(amount >= op.min, 'The operator requires at least ' + sats(op.min) + ' per payment.')
     requireValue(op.max === -1 || amount <= op.max, 'The operator allows up to ' + sats(op.max) + ' per payment.')
   }
+  return { network: op.network, operator: op.operator }
 }

@@ -2,7 +2,7 @@ import { generateSecretKey, getPublicKey, finalizeEvent, verifyEvent, type Event
 import { v2 as nip44 } from 'nostr-tools/nip44'
 import { hex } from '@scure/base'
 import type { EventBus } from '@arkade-os/connect'
-import { checkInvoice, isKey, requireValue, type Invoice } from './model'
+import { checkInvoice, isKey, requireValue, shares, type Invoice } from './model'
 import { appPage } from './settings'
 
 export const kind = { invoice: 7851, status: 7852, report: 7853, claim: 27851, grant: 27852 } as const
@@ -68,7 +68,7 @@ export function listen(bus: EventBus, link: Link, ready: (r: Request) => void, c
             !Number.isSafeInteger(state.revision) ||
             state.revision <= revision ||
             !Array.isArray(state.states) ||
-            state.states.length !== (r.doc.bill?.people.length ?? 1) ||
+            state.states.length !== shares(r.doc).length ||
             !state.states.every((s) => ['held', 'paid', 'open'].includes(s)) ||
             !Number.isSafeInteger(state.count) ||
             state.count < 0

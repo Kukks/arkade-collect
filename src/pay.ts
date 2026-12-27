@@ -1,5 +1,5 @@
 import { ConnectError, isSettled, type Connection, type EventBus } from '@arkade-os/connect'
-import { id, checkShare, requireValue, isKey } from './model'
+import { id, checkShare, requireValue, isKey, destination, shares } from './model'
 import { type Request, kind, seal, read, secret, now } from './wire'
 import { current, writeAttempt, type Attempt } from './store'
 
@@ -67,6 +67,7 @@ export const redirectService = 'arkade-wallet-app-link'
 
 export async function begin(bus: EventBus, service: string, r: Request, slot: number, amount: number, again: boolean) {
   checkShare(r.doc, slot, amount)
+  const address = destination(r.doc, slot)
   const last = await current(r.id, slot)
   const retry = last && (last.phase === 'pending' || last.phase === 'claiming')
   let order: Attempt
@@ -76,7 +77,7 @@ export async function begin(bus: EventBus, service: string, r: Request, slot: nu
       'Check the wallet for the previous payment first.',
     )
     requireValue(
-      last.service === service && last.payment.amount === amount && last.payment.address === r.doc.address,
+      last.service === service && last.payment.amount === amount && last.payment.address === address,
       'Recover this payment with the original connection. Check its wallet history before doing anything else.',
     )
     order = last
@@ -98,11 +99,14 @@ export async function begin(bus: EventBus, service: string, r: Request, slot: nu
       payment: {
         id: id(),
         amount,
-        address: r.doc.address,
-        label: ('Collect - ' + r.doc.title + (r.doc.bill ? ' / ' + r.doc.bill.people[slot] : '')).replace(
-          /[^\x20-\x7e]/g,
-          '?',
-        ),
+        address,
+        label: (
+          'Collect - ' +
+          r.doc.title +
+          (r.doc.bill ? ' / ' + shares(r.doc)[slot].name.replace(' → ', ' to ') : '')
+        )
+          .slice(0, 128)
+          .replace(/[^\x20-\x7e]/g, '?'),
       },
     }
     await writeAttempt(order, last)
@@ -128,7 +132,7 @@ export async function pay(bus: EventBus, wallet: Wallet, r: Request, slot: numbe
     arkade.operatorPubkey === r.doc.operator && arkade.network === r.doc.network,
     'Wallet and request use different operators.',
   )
-  requireValue(arkade.payoutAddress !== r.doc.address, 'Choose a different wallet to pay this request.')
+  requireValue(arkade.payoutAddress !== destination(r.doc, slot), 'Choose a different wallet to pay this request.')
   const last = await begin(bus, service, r, slot, amount, again)
   const order = last.phase === 'claiming' ? await pendingPayment(last) : last
   let final: Attempt

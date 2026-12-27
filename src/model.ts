@@ -1,11 +1,17 @@
 import { ArkAddress, networks, type NetworkName } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 
-export type Item = { name: string; price: number; people: number[] }
+export type Item = { name: string; price: number; people: number[]; payer?: number }
 export type Bill = { people: string[]; includeMe: boolean; items: Item[]; unit: 'sats' | 'money'; extra: number }
-export type Draft = { title: string; mode: 'once' | 'repeat' | 'split'; total: number; bill?: Bill }
+export type Draft = {
+  title: string
+  mode: 'once' | 'repeat' | 'split' | 'group'
+  total: number
+  bill?: Bill
+  destinations?: string[]
+}
 export type Invoice = Draft & { version: 1; address: string; network: string; operator: string; access: string }
-export type Share = { name: string; amount: number; mine: boolean }
+export type Share = { name: string; amount: number; mine: boolean; creditor?: number }
 
 export const MAX_SATS = 2_100_000_000_000_000
 export const isKey = (s: unknown): s is string => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)
@@ -13,7 +19,8 @@ export const isId = (s: unknown): s is string => typeof s === 'string' && /^[a-f
 export const sats = (n: number) => n.toLocaleString('en-US') + ' sats'
 export const id = () => hex.encode(crypto.getRandomValues(new Uint8Array(16)))
 export const cost = (n: number, money: boolean) => (money ? (n / 100).toFixed(2) : sats(n))
-export const label = (mode: Draft['mode']) => ({ once: 'One-time', repeat: 'Reusable', split: 'Split bill' })[mode]
+export const label = (mode: Draft['mode']) =>
+  ({ once: 'One-time', repeat: 'Reusable', split: 'Split bill', group: 'Group expenses' })[mode]
 
 export function requireValue(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -52,14 +59,26 @@ export function allocate(amount: number, weights: (number | bigint)[]): number[]
 export function shares(draft: Draft): Share[] {
   const { title, mode, total, bill } = draft
   requireValue(validName(title, 64), 'Give this request a title.')
-  requireValue(mode === 'once' || mode === 'repeat' || mode === 'split', 'Unknown request type.')
+  requireValue(mode === 'once' || mode === 'repeat' || mode === 'split' || mode === 'group', 'Unknown request type.')
   requireValue(validAmount(total) || (mode === 'repeat' && total === 0), 'Enter a positive amount in whole sats.')
+  if (mode === 'group') return settle(groupBalances(draft))
+  requireValue(draft.destinations === undefined, 'Unexpected payment destinations.')
   if (mode !== 'split') {
     requireValue(bill === undefined, 'Unexpected bill details.')
     return [{ name: title, amount: total, mine: false }]
   }
+  requireValue(bill, 'Missing bill.')
+  const amounts = splitAmounts(bill, total)
+  return bill.people.map((name, i) => {
+    const mine = bill.includeMe && i === 0
+    requireValue(amounts[i] > 0 || mine, 'Everyone paying needs at least one sat. Check item assignments.')
+    return { name, mine, amount: amounts[i] }
+  })
+}
+
+function splitAmounts(bill: Bill, total: number) {
   requireValue(
-    bill && Array.isArray(bill.people) && bill.people.length >= 2 && bill.people.length <= 20,
+    Array.isArray(bill.people) && bill.people.length >= 2 && bill.people.length <= 20,
     'Add between 2 and 20 people.',
   )
   const { people, includeMe, items, unit, extra } = bill
@@ -101,12 +120,46 @@ export function shares(draft: Draft): Share[] {
     sum <= MAX_SATS && (items.length ? unit === 'money' || sum === total : extra === 0 && unit === 'sats'),
     'Check the bill total.',
   )
-  const amounts = allocate(total, weights)
-  return people.map((name, i) => {
-    const mine = includeMe && i === 0
-    requireValue(amounts[i] > 0 || mine, 'Everyone paying needs at least one sat. Check item assignments.')
-    return { name, mine, amount: amounts[i] }
-  })
+  return allocate(total, weights)
+}
+
+export function groupBalances({ bill, total }: Draft) {
+  requireValue(
+    bill && validAmount(total) && bill.unit === 'sats' && bill.extra === 0 && bill.includeMe === false,
+    'Enter group expenses in whole sats.',
+  )
+  const costs = splitAmounts(bill, total)
+  requireValue(bill.items.length > 0, 'Add an expense.')
+  const paid = costs.map(() => 0)
+  for (const { payer, price } of bill.items) {
+    requireValue(
+      payer !== undefined && Number.isInteger(payer) && payer >= 0 && payer < paid.length,
+      'Choose who paid for each expense.',
+    )
+    paid[payer] += price
+  }
+  return bill.people.map((name, i) => ({ name, index: i, paid: paid[i], cost: costs[i], net: paid[i] - costs[i] }))
+}
+
+function settle(balances: ReturnType<typeof groupBalances>): Share[] {
+  const transfers: Share[] = []
+  for (;;) {
+    balances.sort((a, b) => a.net - b.net || a.index - b.index)
+    const from = balances[0],
+      to = balances[balances.length - 1]
+    if (!from.net) return transfers
+    const amount = Math.min(-from.net, to.net)
+    transfers.push({ name: from.name + ' → ' + to.name, amount, creditor: to.index, mine: false })
+    from.net += amount
+    to.net -= amount
+  }
+}
+
+export function destination(doc: Invoice, slot: number): string {
+  if (doc.mode !== 'group') return doc.address
+  const index = shares(doc)[slot]?.creditor
+  requireValue(index !== undefined && doc.destinations?.[index], 'Missing group destination.')
+  return doc.destinations[index]
 }
 
 export function checkInvoice(value: unknown): Invoice {
@@ -121,8 +174,28 @@ export function checkInvoice(value: unknown): Invoice {
       doc.address.length <= 128,
     'Invalid payment link.',
   )
-  checkAddress(doc)
-  shares(doc)
+  const parts = shares(doc)
+  if (doc.mode === 'group') {
+    requireValue(parts.length, 'Already settled. No payments are needed.')
+    const { destinations } = doc
+    requireValue(
+      doc.address === '' && Array.isArray(destinations) && destinations.length === doc.bill?.people.length,
+      'Check the group destinations.',
+    )
+    const used = new Set<string>()
+    for (const [i, address] of destinations.entries()) {
+      if (!parts.some((p) => p.creditor === i)) {
+        requireValue(address === '', 'Unexpected group destination.')
+        continue
+      }
+      requireValue(
+        typeof address === 'string' && address.length <= 128 && !used.has(address),
+        'Use a different Arkade address for each recipient.',
+      )
+      checkAddress({ network: doc.network, operator: doc.operator, address })
+      used.add(address)
+    }
+  } else checkAddress(doc)
   return doc
 }
 

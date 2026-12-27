@@ -100,6 +100,24 @@ test('two Arkade wallets settle one-time links, bills and reusable links over st
   await pay(700, 'Refills')
   await owner.goto(manage)
   await expect(owner.getByText('1,400 sats received · 2 payments')).toBeVisible()
+  await owner.getByRole('link', { name: 'Split a bill' }).click()
+  await owner.getByRole('button', { name: 'Group', exact: true }).click()
+  await owner.getByLabel('Group name').fill('Trip')
+  for (const [i, name, paid] of [
+    [1, 'Alex', '1600'],
+    [2, 'Sam', '800'],
+  ] as const) {
+    if (i === 2) await owner.getByText('Add expense').click()
+    await owner.getByLabel('Expense ' + i).fill('Meal ' + i)
+    await owner.getByLabel('Price ' + i).fill(paid)
+    await owner.getByLabel('Paid by ' + i).selectOption({ label: name })
+  }
+  await owner.getByText('Use my wallet for Alex').click()
+  await owner.getByText('Create settlement').click()
+  await app.goto(await owner.getByLabel('Share link').inputValue())
+  await app.getByRole('button', { name: /Jo → Alex/ }).click()
+  await pay(800, 'Trip / Jo to Alex')
+  await expect(owner.getByText('800 sats settled · 1 payment')).toBeVisible()
   await Promise.all([other.context(), app.context(), merchant.app.context()].map((c) => c.close()))
 })
 
@@ -153,10 +171,13 @@ test('manual return with the unified Receive link and a payment made without a c
         value: { writeText: async (value: string) => sessionStorage.setItem('test clipboard', value) },
       }),
     )
+    const qr = app.getByTestId('receive-qr')
     const receiveButton = app.getByTestId('home-action-receive')
-    await expect(receiveButton).toBeEnabled()
-    await receiveButton.click()
-    await app.getByTestId('receive-qr').click()
+    await expect(async () => {
+      if (await receiveButton.isVisible()) await receiveButton.click({ timeout: 3000 })
+      await expect(qr).toBeVisible({ timeout: 5000 })
+    }).toPass({ timeout: 30000 })
+    await qr.click()
     const uri = await app.evaluate(() => sessionStorage.getItem('test clipboard')!)
     const address = new URL(uri).searchParams.get('ark')
     if (!address) throw Error('Missing Arkade address in wallet receive link.')

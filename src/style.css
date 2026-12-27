@@ -270,6 +270,13 @@ label:not(.check, .secondary) {
   border-radius: 15px;
   background: #eaece7;
 }
+.choices.split-modes {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.choices.split-modes button {
+  flex-direction: column;
+  padding-inline: 2px;
+}
 .choices button {
   border: 1px solid transparent;
   color: var(--muted);
@@ -296,10 +303,12 @@ summary {
   line-height: 1.35;
   gap: 9px;
 }
+select,
 input:not([type='checkbox'], [type='file']),
 textarea,
 .amount,
 .part {
+  min-width: 0;
   width: 100%;
   border: 1px solid #cbd4cc;
   background: white;
@@ -311,6 +320,7 @@ textarea,
     border-color 0.15s,
     box-shadow 0.15s;
 }
+select:focus,
 input:not([type='checkbox']):focus,
 textarea:focus,
 .amount:focus-within {

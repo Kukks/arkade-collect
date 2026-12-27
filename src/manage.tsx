@@ -80,7 +80,7 @@ export function Manage({ tools, b }: { tools: Tools; b: Book }) {
             {paid ? (
               <>
                 <Check />
-                Collected
+                {b.doc.mode === 'group' ? 'Settled' : 'Collected'}
               </>
             ) : !b.published ? (
               'Saved locally'
@@ -96,10 +96,11 @@ export function Manage({ tools, b }: { tools: Tools; b: Book }) {
             </p>
           )}
           <p>
-            {sats(collected(b))} received · {b.receipts.length} {b.receipts.length === 1 ? 'payment' : 'payments'}
+            {sats(collected(b))} {b.doc.mode === 'group' ? 'settled' : 'received'} · {b.receipts.length}{' '}
+            {b.receipts.length === 1 ? 'payment' : 'payments'}
           </p>
         </header>
-        {b.doc.mode === 'split' && <ShareProgress b={b} />}
+        {b.doc.bill && <ShareProgress b={b} />}
         {!paid && b.published && (
           <>
             <label>
@@ -118,7 +119,9 @@ export function Manage({ tools, b }: { tools: Tools; b: Book }) {
             </div>
             <p className='small'>
               Anyone with this link can see{' '}
-              {b.doc.bill ? 'names, items, amounts and payment status.' : 'the request and its destination.'}
+              {b.doc.bill
+                ? 'names, items, receiving addresses, amounts and payment status.'
+                : 'the request and its destination.'}
               {b.doc.mode !== 'repeat' ? ' Keep Collect open here to accept payments.' : ''}
             </p>
             <a className='text-btn self-start' href={url}>
@@ -140,7 +143,7 @@ export function Manage({ tools, b }: { tools: Tools; b: Book }) {
             {b.receipts.map((r) => (
               <details key={r.txid}>
                 <summary>
-                  {b.doc.bill ? b.doc.bill.people[r.slot] + ' · ' : ''}
+                  {b.doc.bill ? shares(b.doc)[r.slot].name + ' · ' : ''}
                   {sats(r.amount)} · {new Date(r.at * 1000).toLocaleDateString()}
                 </summary>
                 <code>{r.txid}</code>
@@ -155,8 +158,20 @@ export function Manage({ tools, b }: { tools: Tools; b: Book }) {
           {b.published ? 'Republish and check receipts' : 'Publish request'}
         </button>
         <details>
-          <summary>Receiving address</summary>
-          <code>{b.doc.address}</code>
+          <summary>{b.doc.mode === 'group' ? 'Receiving addresses' : 'Receiving address'}</summary>
+          {b.doc.destinations ? (
+            b.doc.destinations.map(
+              (address, i) =>
+                address && (
+                  <div key={i}>
+                    {b.doc.bill?.people[i]}
+                    <code>{address}</code>
+                  </div>
+                ),
+            )
+          ) : (
+            <code>{b.doc.address}</code>
+          )}
         </details>
       </section>
       <Ticket draft={b.doc} code={b.published ? url : undefined} paid={paid} />
@@ -190,7 +205,8 @@ export function Activity({ records }: { records: Book[] }) {
               <span className='grow min-w-0'>
                 <strong>{b.doc.title}</strong>
                 <small>
-                  {label(b.doc.mode)} · {addressShort(b.doc.address)}
+                  {label(b.doc.mode)} ·{' '}
+                  {b.doc.mode === 'group' ? b.doc.bill?.people.length + ' people' : addressShort(b.doc.address)}
                 </small>
               </span>
               <span className='text-right'>

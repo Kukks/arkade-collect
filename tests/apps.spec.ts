@@ -41,6 +41,58 @@ async function create(page: Page, name = 'Create payment link') {
   await assertQR(page, url)
   return url
 }
+test('one group link settles two different wallets and rejects a receipt for the wrong recipient', async ({
+  browser,
+}) => {
+  const host = await open(browser, site.url + '#split', true)
+  await host.getByRole('button', { name: 'Group', exact: true }).click()
+  await host.getByLabel('Group name').fill('Lisbon')
+  await host.getByLabel('Expense 1').fill('Train')
+  await host.getByLabel('Price 1').fill('4200')
+  await host.getByLabel('Paid by 1').selectOption({ label: 'Alex' })
+  await host.getByRole('button', { name: 'Add expense' }).click()
+  await host.getByLabel('Expense 2').fill('Dinner')
+  await host.getByLabel('Price 2').fill('3000')
+  await host.getByLabel('Paid by 2').selectOption({ label: 'Sam' })
+  await host.getByText('Save group draft').click()
+  await host.reload()
+  await host.getByRole('button', { name: 'Group', exact: true }).click()
+  await expect(host.getByText('Owes 2,400 sats')).toBeVisible()
+  await capture(host, 'group')
+  const a = site.client(),
+    b = site.client()
+  await host.getByLabel('Alex’s Arkade address').fill(a)
+  await host.getByLabel('Sam’s Arkade address').fill('bitcoin:?ark=' + b)
+  const url = await create(host, 'Create settlement')
+  const payer = await open(browser, url, true)
+  await payer.getByRole('button', { name: /Jo → Alex/ }).click()
+  await expect(payer.locator('code')).toHaveText(a)
+  await site.pair(payer, false)
+  site.delayIndex(true)
+  await payer.getByRole('button', { name: 'Pay 1,800 sats' }).click()
+  await expect(payer.getByText('Payment sent')).toBeVisible()
+  await expect(host.getByText(/still need a matching output/)).toBeVisible()
+  const entry = Array.from(site.ledger.values()).at(-1)!
+  expect(entry.payment).toMatchObject({ amount: 1800, address: a })
+  entry.payment.address = b
+  site.delayIndex(false)
+  await host.getByText('Republish and check receipts').click()
+  await expect(host.getByText('Republish and check receipts')).toBeEnabled()
+  await expect(host.getByText(/still need a matching output/)).toBeVisible()
+  entry.payment.address = a
+  await host.getByText('Republish and check receipts').click()
+  await expect(host.getByText('1,800 sats settled · 1 payment')).toBeVisible()
+  await payer.getByRole('button', { name: /Jo → Sam/ }).click()
+  await expect(payer.locator('code')).toHaveText(b)
+  await payer.getByRole('button', { name: 'Pay 600 sats' }).click()
+  await expect(host.getByText('2,400 sats settled · 2 payments')).toBeVisible()
+  expect(Array.from(site.ledger.values()).at(-1)?.payment).toMatchObject({ amount: 600, address: b })
+  await host.getByRole('link', { name: 'Split a bill' }).click()
+  await host.getByRole('button', { name: 'Group', exact: true }).click()
+  await expect(host.getByLabel('Group name')).toHaveValue('')
+  await Promise.all([host.close(), payer.close()])
+})
+
 test('a single-use link admits just one of two independent payers', async ({ browser }) => {
   const start = site.ledger.size
   const creator = await open(browser, site.url)

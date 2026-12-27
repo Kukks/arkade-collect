@@ -2,7 +2,7 @@ import { ArkAddress, RestIndexerProvider } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 import type { EventBus } from '@arkade-os/connect'
 import type { Event } from 'nostr-tools/pure'
-import { id, isKey, checkInvoice, checkShare, requireValue, type Draft } from './model'
+import { id, isKey, checkInvoice, checkShare, requireValue, destination, type Draft } from './model'
 import { kind, seal, read, secret, pub, now } from './wire'
 import { insert, edit, book, status, type Book, type Report } from './store'
 import { siteFor } from './settings'
@@ -84,7 +84,7 @@ export async function matchingOutput(network: string, address: string, amount: n
   )
 }
 export const checkOutput: Verify = (b, r) =>
-  matchingOutput(b.doc.network, b.doc.address, r.amount, r.txid, b.held[r.slot]?.since ?? b.created)
+  matchingOutput(b.doc.network, destination(b.doc, r.slot), r.amount, r.txid, b.held[r.slot]?.since ?? b.created)
 const eligible = (b: Book, r: Report) =>
   !b.receipts.some((p) => p.txid === r.txid || p.who === r.who) &&
   (b.doc.mode === 'repeat' || (b.held[r.slot]?.who === r.who && !b.receipts.some((p) => p.slot === r.slot)))

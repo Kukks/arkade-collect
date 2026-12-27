@@ -40,6 +40,14 @@ Use **By item → Import receipt** to paste one item per line or pick a photo. E
 
 For prices like `Coffee 4.50`, select **My receipt uses decimal prices** before importing and enter the final total in sats. The decimal prices determine proportions. Collect does no exchange-rate lookup. For whole-sat prices the app adds up the items and extras itself. Tax and tip follow the item proportions. Shares are rounded once at the end so they add up to the exact total. A bill supports 2–20 people and up to 50 items. Everyone using the link can see all names, item assignments and payment status. Anyone with the link can pay any open share.
 
+### Group expenses
+
+Open **Split a bill → Group**. Add the people on the trip, enter expenses in whole sats and select who paid and who shared each expense. You can save one draft per network in this browser and resume it from Group. Adding a person leaves existing priced expenses unchanged.
+
+Collect rounds each person's total share once, offsets what they paid, then pairs the largest remaining debt with the largest remaining credit until everyone is even. Check the names and paste a distinct Arkade address for each person who is owed sats. Only their receiving addresses are included. Creating a settlement publishes a fixed snapshot. Everyone with the link can see the group, expenses, addresses and transfer status. Avoid creating another link for the same expenses.
+
+Keep the organizer tab open. Each transfer has its own reservation and goes straight to the listed recipient. Check the full destination with them before approving. An indexed output confirms the amount and destination, but anyone with the link can pay a transfer.
+
 ## Host on GitHub Pages
 
 There is no application server, database service or private deployment key. The site uses the configured Nostr relays for messaging and the Arkade operator for network information and payment lookups. Internet access is required.

@@ -1,8 +1,18 @@
 import { useState, useEffect } from 'react'
 import { checkDestination } from './settings'
-import { ArrowRight, CircleDot, Infinity as Repeat, Link2, Users, List, LoaderCircle } from 'lucide-react'
+import {
+  ArrowRight,
+  CircleDot,
+  Infinity as Repeat,
+  Link2,
+  Users,
+  List,
+  LoaderCircle,
+  ArrowLeftRight,
+} from 'lucide-react'
 import { asBill, initial, Items, People } from './receipt'
-import { parseAmount, shares, type Draft } from './model'
+import { parseAmount, receivingAddress, shares, type Draft } from './model'
+import { Balances, forgetGroup, loadGroup } from './group'
 import { Ticket } from './ticket'
 import { alertText } from './ui'
 import { prepare, publish } from './host'
@@ -17,34 +27,61 @@ export function Create({ split, tools }: { split: boolean; tools: Tools }) {
   const [flex, choose] = useState(restored?.flex ?? false)
   const [itemized, byItem] = useState(restored?.itemized ?? false)
   const [table, setTable] = useState(restored?.table ?? initial)
+  const [group, setGroup] = useState(() => restored?.group ?? loadGroup())
+  const [grouped, showGroup] = useState(!!restored?.group)
+  const data = grouped ? group.table : table
+  const update = (next: typeof table) => (grouped ? setGroup({ ...group, table: next }) : setTable(next))
   useEffect(() => {
-    editor.current = { split, title, text, repeat, flex, itemized, table }
+    editor.current = { split, title, text, repeat, flex, itemized, table, group: grouped ? group : undefined }
     return () => {
       editor.current = undefined
     }
-  }, [editor, split, title, text, repeat, flex, itemized, table])
+  }, [editor, split, title, text, repeat, flex, itemized, table, group, grouped])
   const [error, warn] = useState('')
   const [busy, wait] = useState(false)
-  const bill = split ? asBill(table, itemized) : undefined
+  const bill = split ? asBill(data, grouped || itemized) : undefined
   const flexible = !split && repeat && flex
-  const sumItems = bill && itemized && !table.money
+  const sumItems = bill && (grouped || itemized) && !data.money
   const total = flexible ? 0 : sumItems ? bill.items.reduce((s, i) => s + i.price, bill.extra) : parseAmount(text)
-  const draft: Draft = { title: title.trim(), total, mode: split ? 'split' : repeat ? 'repeat' : 'once', bill }
+  const draft: Draft = {
+    title: (grouped ? group.title : title).trim(),
+    total,
+    mode: grouped ? 'group' : split ? 'split' : repeat ? 'repeat' : 'once',
+    bill,
+  }
   const { recipient, connect, bus } = tools
-  const type = split ? 'bill' : 'payment link'
+  const type = grouped ? 'settlement' : split ? 'bill' : 'payment link'
   async function submit() {
     if (busy) return
     warn('')
     try {
       if (!flexible && total === 0) throw new Error('Enter a positive amount in whole sats.')
       const parts = shares(draft)
-      if (!recipient) {
+      if (grouped) {
+        if (!parts.length) throw new Error('Already settled. No payments needed.')
+        draft.destinations = data.people.map((person, i) => {
+          if (!parts.some((p) => p.creditor === i)) return ''
+          const value = data.addresses?.[i]?.trim()
+          if (!value) throw new Error('Enter an Arkade address for ' + person + '.')
+          return receivingAddress(value)
+        })
+      } else if (!recipient) {
         connect()
         return
       }
       wait(true)
-      await checkDestination(recipient, flexible ? [] : parts.filter((p) => !p.mine).map((p) => p.amount))
-      const saved = await prepare(draft, recipient)
+      const op = await checkDestination(
+        grouped ? undefined : recipient,
+        flexible ? [] : parts.filter((p) => !p.mine).map((p) => p.amount),
+      )
+      const saved = await prepare(draft, { ...op, address: grouped ? '' : recipient!.address })
+      if (grouped) {
+        try {
+          forgetGroup(group)
+        } catch {
+          /* The settlement is already saved. */
+        }
+      }
       try {
         await publish(bus, saved)
       } catch {
@@ -68,24 +105,44 @@ export function Create({ split, tools }: { split: boolean; tools: Tools }) {
         onChange={() => warn('')}
       >
         <header>
-          <h1>{split ? 'Split a bill' : 'Payment links'}</h1>
+          <h1>{grouped ? 'Group expenses' : split ? 'Split a bill' : 'Payment links'}</h1>
           <p>
-            {split
-              ? 'Settle up equally or assign each item to the people who shared it.'
-              : 'Request sats with a link you can send anywhere.'}
+            {grouped
+              ? 'Record who paid and who shared each expense. Settle the difference in sats.'
+              : split
+                ? 'Settle up equally or assign each item to the people who shared it.'
+                : 'Request sats with a link you can send anywhere.'}
           </p>
         </header>
         <div className='stack form-body'>
-          <div className='choices'>
+          <div className={split ? 'choices split-modes' : 'choices'}>
             {split ? (
               <>
-                <button type='button' aria-pressed={!itemized} onClick={() => byItem(false)}>
+                <button
+                  type='button'
+                  aria-pressed={!grouped && !itemized}
+                  onClick={() => {
+                    showGroup(false)
+                    byItem(false)
+                  }}
+                >
                   <Users />
                   Split equally
                 </button>
-                <button type='button' aria-pressed={itemized} onClick={() => byItem(true)}>
+                <button
+                  type='button'
+                  aria-pressed={!grouped && itemized}
+                  onClick={() => {
+                    showGroup(false)
+                    byItem(true)
+                  }}
+                >
                   <List />
                   By item
+                </button>
+                <button type='button' aria-pressed={grouped} onClick={() => showGroup(true)}>
+                  <ArrowLeftRight />
+                  Group
                 </button>
               </>
             ) : (
@@ -102,17 +159,18 @@ export function Create({ split, tools }: { split: boolean; tools: Tools }) {
             )}
           </div>
           <label>
-            {split ? 'Bill name' : 'What’s it for?'}
+            {grouped ? 'Group name' : split ? 'Bill name' : 'What’s it for?'}
             <input
-              placeholder={split ? 'e.g. Dinner at Luca’s' : 'e.g. Coffee beans'}
-              value={title}
-              onChange={(e) => name(e.target.value)}
+              placeholder={grouped ? 'e.g. Weekend in Lisbon' : split ? 'e.g. Dinner at Luca’s' : 'e.g. Coffee beans'}
+              value={grouped ? group.title : title}
+              onChange={(e) => (grouped ? setGroup({ ...group, title: e.target.value }) : name(e.target.value))}
               maxLength={64}
             />
           </label>
-          {split && <People t={table} set={setTable} />}
-          {split && itemized && <Items t={table} set={setTable} />}
-          {!flexible && (
+          {split && <People t={data} set={update} />}
+          {split && (grouped || itemized) && <Items t={data} set={update} />}
+          {grouped && <Balances draft={draft} group={group} set={setGroup} own={recipient?.address} />}
+          {!grouped && !flexible && (
             <div className='stack compact'>
               <label>
                 {split ? 'Bill total' : 'Amount'}

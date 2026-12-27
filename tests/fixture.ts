@@ -187,6 +187,7 @@ export async function setup(dual = false) {
   return {
     url: origin + path,
     pageRequests,
+    client,
     operator,
     pair,
     ledger,
