@@ -32,8 +32,10 @@ describe('wallet links', () => {
   })
   it('wraps the same installed-wallet intent for the web and preserves the exact amount and callback', () => {
     const wallet = 'https://wallet.example/home/'
-    const callback = 'https://app.example/project/?network=bitcoin#return/' + pub(secret()).slice(0, 32)
+    const callback = 'https://app.example/project/?network=bitcoin#return=' + pub(secret()).slice(0, 32)
     const connect = links(wallet, callback)
+    expect(new URL(connect.installed).searchParams.has('callback')).toBe(false)
+    expect(new URL(connect.installed).searchParams.get('callback_fragment')).toBe(callback)
     expect(new URL(connect.installed).host).toBe('connect')
     for (const [amount, decimal] of [
       [1, '0.00000001'],
@@ -46,7 +48,8 @@ describe('wallet links', () => {
       const uri = new URL(installed)
       expect(uri.host).toBe('send')
       expect(uri.protocol).toBe('web+arkade:')
-      expect(uri.searchParams.get('callback')).toBe(callback)
+      expect(uri.searchParams.has('callback')).toBe(false)
+      expect(uri.searchParams.get('callback_fragment')).toBe(callback)
       expect(uri.searchParams.get('request')).toBe('bitcoin:?ark=example&amount=' + decimal)
     }
   })

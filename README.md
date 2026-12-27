@@ -12,19 +12,21 @@ Use Mutinynet first. It remains the default for existing links. The network swit
 
 ## Try a payment
 
-1. Select **Connect wallet → Open Arkade Wallet**. Use [arkade.money](https://arkade.money/) for Bitcoin or [arkade-wallet.pages.dev](https://arkade-wallet.pages.dev/) for Mutinynet. If you have an installed wallet registered for `web+arkade`, you can choose **Open installed app**. Return in the same browser profile.
-2. Share your receiving address in the wallet. Compare the full address before confirming in Collect. You can fill out a form before connecting. Collect restores the draft on return.
+1. Select **Connect wallet**. Copy your Arkade address or unified Bitcoin link from **Receive** in [arkade.money](https://arkade.money/) for Bitcoin or [arkade-wallet.pages.dev](https://arkade-wallet.pages.dev/) for Mutinynet. Paste it into Collect and choose **Check address**. Collect uses only the Arkade address.
+2. Compare the full address before confirming. With a wallet that supports [private callbacks](https://github.com/arkade-os/wallet/pull/1215), you can also choose **Use a private wallet redirect** and share your address directly from the web or installed wallet. Return in the same browser profile to restore your draft.
 3. Make a one-time link, a reusable link with a fixed or payer-chosen amount, or a bill. Share the payment link or QR code with the payer.
-4. On another device or browser profile, open the link, select a share or enter an amount if needed, and choose **Pay in Arkade**. Check the full destination, amount and fee in the wallet. Approve if correct, then tap the wallet’s success screen to return to Collect.
+4. On another device or browser profile, open the link, select a share or enter an amount if needed, and choose **Pay in Arkade**. Check the full destination, amount and fee in the wallet. Approve if correct. Use the wallet’s return option when available. With older wallets, reopen the payment link and use **Check payment** with the transaction ID from your wallet.
 5. Collect checks the returned transaction ID against an output for the expected amount and destination. The creator independently checks the payment in **Activity** and should verify it in the receiving wallet before fulfilling an order.
 
 **One-time links and bill shares require the creator to keep Collect open in the original browser.** The creator’s wallet can close after sharing an address. A suspended tab may need to be brought to the foreground. Reusable links accept payments while the creator is offline if a relay still serves the request.
 
 ### Wallet redirects and privacy
 
-Collect uses [Arkade Wallet app links](https://github.com/arkade-os/wallet/tree/87a14114cf489abf580f59c37019998f634bb0b9#app-links). The HTTPS wallet link wraps a `web+arkade://connect` or `web+arkade://send` intent in the fragment. A send carries the Arkade address and exact amount in a Bitcoin payment URI. Approval happens in the wallet’s own window. No iframe or app server is needed.
+Collect uses [Arkade Wallet app links](https://github.com/arkade-os/wallet/pull/1215). The HTTPS wallet link wraps a `web+arkade://connect` or `web+arkade://send` intent in the fragment. A send carries the Arkade address and exact amount in a Bitcoin payment URI. Approval happens in the wallet’s own window. No iframe or app server is needed.
 
-Only a random, single-use return identifier and the network go in the callback URL. The checkout read key and any draft stay in this browser. The identifier expires after 30 minutes. Used records are deleted on return and abandoned records are removed on the next handoff after expiry. **The wallet adds the shared address and public key or transaction ID to the return query.** The static host can see those fields when the browser loads Collect. Collect clears them from the address bar before processing the response.
+Collect sends only `callback_fragment`. A compatible wallet returns to a URL like `?network=bitcoin#return=<id>&status=sent&txid=<id>`. The browser omits the entire fragment from its HTTP request to GitHub Pages. This keeps the address, public key, transaction ID and return identifier out of the host’s request logs. Older wallets never receive a query callback to fall back to. They can still send a payment, even if they cannot return to Collect.
+
+Collect clears the result from the address bar before checking it. The random return identifier is single-use, network-bound and expires after 30 minutes. The draft and checkout read key stay in this browser. Used records are deleted on return and abandoned records are removed on the next handoff after expiry. Fragments are visible to scripts running on the page. The selected Arkade operator sees the transaction ID when Collect verifies the payment.
 
 If you leave the wallet without a clear result, open the original link in the same browser, select the same share, and use **Check payment** with the transaction ID from your wallet. This only checks the operator’s index. It never sends again. If the wallet has no matching payment, reconcile with the recipient before replacing a reserved request.
 
@@ -94,6 +96,6 @@ pnpm preview
 
 ### Optional wallet integration test
 
-Use an isolated [Arkade regtest](https://github.com/ArkLabsHQ/arkade-regtest) stack with the delegate and Nostr profiles, the operator at `localhost:7070`, a funded test faucet at `localhost:7011` and strfry at `localhost:7777`. In a [Connect-enabled wallet checkout](https://github.com/arkade-os/wallet/tree/7d72808e648b1462b928b588581442fb38006343), install dependencies and run `pnpm git-info` and `pnpm build:worker`. Set `WALLET_DIR` to the absolute path of that checkout, then run `pnpm test:regtest` from Collect.
+Use an isolated [Arkade regtest](https://github.com/ArkLabsHQ/arkade-regtest) stack with the delegate and Nostr profiles, the operator at `localhost:7070`, a funded test faucet at `localhost:7011` and strfry at `localhost:7777`. In a [Connect-enabled wallet checkout with fragment callbacks](https://github.com/arkade-os/wallet/pull/1215), install dependencies and run `pnpm git-info` and `pnpm build:worker`. Set `WALLET_DIR` to the absolute path of that checkout, then run `pnpm test:regtest` from Collect. For a wallet without Connect or private redirects, run `pnpm test:regtest -g "manual return"`.
 
 The tests require free ports 3002 and 4206. They verify the operator is on regtest, create disposable wallets in isolated browser contexts and fund the payer with test sats. They exercise both Connect pairing and a full redirect from bill creation through payment and return, checking the result against the operator’s actual outputs. They use a separate build directory and leave the default site network unchanged.

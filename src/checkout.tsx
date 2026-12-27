@@ -314,7 +314,8 @@ export function Checkout({ path, tools, clearNotice }: { path: string; tools: To
                 <ArrowRight />
               </button>
               <p className='small'>
-                Opens {new URL(direct).host}. Your transaction ID is visible to this site’s host on return.
+                Opens {new URL(direct).host}. If the wallet has no return option, come back here and use Check payment
+                with the transaction ID from your wallet.
               </p>
               {!account && !recipient && !claiming && (
                 <button className='secondary' onClick={connect} disabled={busy}>

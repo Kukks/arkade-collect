@@ -11,11 +11,11 @@ import {
   type Connection,
   type RelayBinding,
 } from '@arkade-os/connect'
-import { id, type Recipient } from './model'
+import { id, receivingAddress, type Recipient } from './model'
 import { pub, secret, now } from './wire'
 import { appUrl, network, operator, relays, walletUrl } from './settings'
 import { networkLabel } from './networks'
-import { receiveAddress, type Editor, type Returned } from './handoff'
+import { receiveAddress, recipientFor, type Editor, type Returned } from './handoff'
 import { addressShort, CopyButton, Modal, QR } from './ui'
 import { attempts } from './store'
 
@@ -42,6 +42,7 @@ export function useWallet(paying: boolean, returned: Returned) {
     }
   })
   const [proposed, propose] = useState(returned.recipient)
+  const [pasted, paste] = useState('')
   const [account, set] = useState<Active>()
   const [modal, open] = useState(!!proposed)
   const [link, setLink] = useState('')
@@ -52,6 +53,7 @@ export function useWallet(paying: boolean, returned: Returned) {
   const ctl = useRef<AbortController | null>(null)
   const active = useRef<Active | null>(null)
   function close() {
+    paste('')
     propose(undefined)
     ctl.current?.abort()
     ask(undefined)
@@ -156,6 +158,22 @@ export function useWallet(paying: boolean, returned: Returned) {
       wait(false)
     }
   }
+  async function checkPasted() {
+    const c = (ctl.current = new AbortController())
+    wait(true)
+    error('')
+    try {
+      const recipient = await recipientFor(receivingAddress(pasted))
+      if (!c.signal.aborted) propose(recipient)
+    } catch {
+      if (!c.signal.aborted) error('Could not verify this address. Check the Arkade address, network and connection.')
+    } finally {
+      if (ctl.current === c) {
+        ctl.current = null
+        wait(false)
+      }
+    }
+  }
   async function disconnect(forget: boolean) {
     wait(true)
     try {
@@ -235,7 +253,7 @@ export function useWallet(paying: boolean, returned: Returned) {
         ) : address ? (
           <>
             <p>
-              Receiving on {networkLabel(network)}. Arkade shared this address for this tab. Each payment needs wallet
+              Receiving on {networkLabel(network)}. This address is saved for this tab. Each payment needs wallet
               approval.
             </p>
             <code>{address.address}</code>
@@ -302,20 +320,49 @@ export function useWallet(paying: boolean, returned: Returned) {
           </p>
         ) : appUrl && !paying && !saved ? (
           <>
-            <p>Use your {networkLabel(network)} receiving address. Review it in Arkade, then return here to confirm.</p>
-            <button className='primary' onClick={() => redirect(false)}>
-              Open Arkade Wallet
-              <ArrowUpRight />
-            </button>
-            <p className='small text-center'>{new URL(appUrl).host} · Address sharing only</p>
-            <button className='secondary' onClick={() => redirect(true)}>
-              Open installed app
-              <ArrowUpRight />
-            </button>
-            <p className='small'>
-              If your browser has no Arkade handler, use the web wallet above. The return URL shares your address and
-              public key with this site’s host.
+            <p>
+              Open <b>Receive</b> at{' '}
+              <a
+                className='font-semibold underline underline-offset-2'
+                target='_blank'
+                rel='noopener noreferrer'
+                href={appUrl}
+              >
+                {new URL(appUrl).host}
+              </a>
+              . Copy your {networkLabel(network)} address or unified link. Collect uses only the Arkade address.
             </p>
+            <label>
+              Arkade receiving address
+              <input
+                autoComplete='off'
+                autoCapitalize='none'
+                spellCheck={false}
+                value={pasted}
+                onChange={(e) => {
+                  paste(e.target.value)
+                  error('')
+                }}
+                placeholder='Paste address or Bitcoin link'
+              />
+            </label>
+            <button className='primary' disabled={!pasted.trim()} onClick={checkPasted}>
+              Check address
+            </button>
+            <details>
+              <summary>Use a private wallet redirect</summary>
+              <div className='stack compact'>
+                <p className='small'>
+                  If your wallet does not support private returns, come back here and paste your address above.
+                </p>
+                <button className='secondary' onClick={() => redirect(false)}>
+                  Open Arkade Wallet <ArrowUpRight />
+                </button>
+                <button className='secondary' onClick={() => redirect(true)}>
+                  Open installed app <ArrowUpRight />
+                </button>
+              </div>
+            </details>
             <button className='text-btn' onClick={() => start()}>
               Pair via Nostr with a QR code
             </button>

@@ -33,7 +33,8 @@ export function links(wallet: string, callback: string, payment?: { address: str
     const btc = String(sats / 100000000n) + '.' + String(sats % 100000000n).padStart(8, '0')
     uri.searchParams.set('request', 'bitcoin:?' + new URLSearchParams({ ark: payment.address, amount: btc }))
   }
-  uri.searchParams.set('callback', callback)
+  // An older wallet ignores this field. Sending "callback" would put results in the HTTP request.
+  uri.searchParams.set('callback_fragment', callback)
   const web = new URL(wallet)
   web.hash = encodeURIComponent(uri.href)
   return { web: web.href, installed: uri.href }
@@ -63,7 +64,7 @@ async function remember(intent: Intent, route: string) {
   } finally {
     db.close()
   }
-  return appPage('return/' + key)
+  return appPage('return=' + key)
 }
 async function consume(key: string): Promise<Pending> {
   requireValue(isId(key), 'Invalid return link.')
@@ -141,14 +142,31 @@ async function paymentResult(flow: Extract<Intent, { action: 'send' }>, params: 
   return { receipt: await verifyPayment(reported, txid) }
 }
 
+export async function recipientFor(address: string): Promise<Recipient> {
+  requireValue(address && address.length <= 128, 'Enter a valid Arkade address.')
+  const op = await operator()
+  const recipient = { network, operator: op.operator, address }
+  checkAddress(recipient)
+  return recipient
+}
+
+export function isWalletReturn() {
+  return location.hash.startsWith('#return/') || new URLSearchParams(location.hash.slice(1)).has('return')
+}
+
 export async function takeReturn(): Promise<Returned> {
-  const params = new URLSearchParams(location.search)
-  const key = location.hash.slice('#return/'.length)
-  // The wallet appends its fields to the query. Clear them before rendering or opening another URL.
+  const params = new URLSearchParams(location.hash.slice(1))
+  const query = new URLSearchParams(location.search)
   history.replaceState(null, '', appPage('links'))
-  params.delete('network')
   let editor: Editor | undefined
   try {
+    const [key, duplicate] = params.getAll('return')
+    query.delete('network')
+    requireValue(
+      !query.size && isId(key) && duplicate === undefined,
+      'Invalid wallet return. Open the original link and check your wallet before retrying.',
+    )
+    params.delete('return')
     const flow = await consume(key)
     history.replaceState(null, '', appPage(flow.route))
     if (flow.action === 'send') return await paymentResult(flow, params)
@@ -159,10 +177,7 @@ export async function takeReturn(): Promise<Returned> {
       address && address.length <= 128 && isKey(params.get('pubkey')) && params.size === 2,
       'The wallet returned an invalid address.',
     )
-    const op = await operator()
-    const recipient = { network, operator: op.operator, address }
-    checkAddress(recipient)
-    return { editor, recipient }
+    return { editor, recipient: await recipientFor(address) }
   } catch (error) {
     return {
       editor,

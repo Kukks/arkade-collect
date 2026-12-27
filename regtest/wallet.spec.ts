@@ -1,10 +1,26 @@
-import { expect, test, type Browser } from '@playwright/test'
+import { expect, test, type Browser, type Page } from '@playwright/test'
 import { ArkAddress, RestIndexerProvider, RestOperatorProvider } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 
 const operator = 'http://localhost:7070'
 const home = 'http://127.0.0.1:4206/'
 const walletUrl = 'http://127.0.0.1:3002/'
+
+async function fund(address: string) {
+  const funding = await fetch('http://localhost:7011/api/v1/send/offchain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address, amount: 5000 }),
+  })
+  expect(funding.ok).toBe(true)
+}
+
+async function approveInWallet(app: Page) {
+  await app.getByRole('button', { name: 'Pay 600 sats in Arkade' }).click()
+  await app.getByText('Continue', { exact: true }).click()
+  await expect(app.getByTestId('primary-amount')).toContainText('600 sats')
+  await app.getByText('Tap to Sign', { exact: true }).click()
+}
 
 test('two Arkade wallets settle one-time links, bills and reusable links over strfry', async ({ browser }) => {
   const info = await new RestOperatorProvider(operator).getInfo()
@@ -16,12 +32,7 @@ test('two Arkade wallets settle one-time links, bills and reusable links over st
   const url = await merchant.app.getByLabel('Share link').inputValue()
   expect(url.startsWith(home + '#pay/')).toBe(true)
   const guest = await pair(browser, url)
-  const funding = await fetch('http://localhost:7011/api/v1/send/offchain', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ address: guest.address, amount: 5000 }),
-  })
-  expect(funding.ok).toBe(true)
+  await fund(guest.address)
   const { app, wallet } = guest
   await expect(wallet.getByTestId('main-balance')).toHaveText(/5\D?000/)
   const indexer = new RestIndexerProvider(operator)
@@ -96,12 +107,17 @@ test('Arkade app links return the receiving address and settle the selected shar
   browser,
 }) => {
   expect((await new RestOperatorProvider(operator).getInfo()).network).toBe('regtest')
+  const returnRequests: boolean[] = []
   async function recipient() {
     const app = await newWallet(browser)
+    app.on('request', (req) => {
+      if (req.isNavigationRequest() && req.url().startsWith(home)) returnRequests.push(!new URL(req.url()).search)
+    })
     await app.goto(home + '#split')
     await app.getByLabel('Bill name').fill('App link lunch')
     await app.getByLabel('Bill total', { exact: true }).fill('1800')
     await app.getByRole('button', { name: 'Connect wallet', exact: true }).click()
+    await app.getByText('Use a private wallet redirect').click()
     await app.getByRole('button', { name: 'Open Arkade Wallet' }).click()
     const address = await app.getByTestId('app-intent-address').innerText()
     await app.getByTestId('app-intent-share').click()
@@ -114,24 +130,64 @@ test('Arkade app links return the receiving address and settle the selected shar
   await merchant.app.getByRole('button', { name: 'Create bill' }).click()
   const link = await merchant.app.getByLabel('Share link').inputValue()
   const { app, address } = await recipient()
-  const funding = await fetch('http://localhost:7011/api/v1/send/offchain', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ address, amount: 5000 }),
-  })
-  expect(funding.ok).toBe(true)
+  await fund(address)
   await app.goto(link)
   await app.getByRole('button', { name: /Guest 2/ }).click()
-  await app.getByRole('button', { name: 'Pay 600 sats in Arkade' }).click()
-  await app.getByText('Continue', { exact: true }).click()
-  await expect(app.getByTestId('primary-amount')).toContainText('600 sats')
-  await app.getByText('Tap to Sign', { exact: true }).click()
+  await approveInWallet(app)
   await app.getByText('600 sats sent. Tap to return to 127.0.0.1:4206', { exact: true }).click()
   await expect(app.getByText('Payment sent')).toBeVisible()
   expect(app.url() === link).toBe(true)
+  expect(returnRequests.length).toBeGreaterThanOrEqual(5)
+  expect(returnRequests.every(Boolean)).toBe(true)
   await expect(merchant.app.getByRole('listitem').filter({ hasText: 'Guest 2' })).toContainText('Paid')
   await expect(merchant.app.getByRole('listitem').filter({ hasText: 'Guest 1' })).toContainText('Open')
   await Promise.all([app.context().close(), merchant.app.context().close()])
+})
+
+test('manual return with the unified Receive link and a payment made without a callback', async ({ browser }) => {
+  expect((await new RestOperatorProvider(operator).getInfo()).network).toBe('regtest')
+  async function receive() {
+    const app = await newWallet(browser)
+    await app.evaluate(() =>
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async (value: string) => sessionStorage.setItem('test clipboard', value) },
+      }),
+    )
+    const receiveButton = app.getByTestId('home-action-receive')
+    await expect(receiveButton).toBeEnabled()
+    await receiveButton.click()
+    await app.getByTestId('receive-qr').click()
+    const uri = await app.evaluate(() => sessionStorage.getItem('test clipboard')!)
+    const address = new URL(uri).searchParams.get('ark')
+    if (!address) throw Error('Missing Arkade address in wallet receive link.')
+    return { app, address, uri }
+  }
+  const merchant = await receive()
+  const owner = merchant.app
+  await owner.goto(home)
+  await owner.getByRole('button', { name: 'Connect wallet', exact: true }).click()
+  await owner.getByLabel('Arkade receiving address').fill(merchant.uri)
+  await owner.getByRole('button', { name: 'Check address' }).click()
+  await expect(owner.getByRole('dialog').locator('code')).toHaveText(merchant.address)
+  await owner.getByRole('button', { name: 'Addresses match' }).click()
+  await owner.getByPlaceholder('e.g. Coffee beans').fill('Counter sale')
+  await owner.getByLabel('Amount', { exact: true }).fill('600')
+  await owner.getByRole('button', { name: 'Create payment link' }).click()
+  const link = await owner.getByLabel('Share link').inputValue()
+  const { app, address } = await receive()
+  await fund(address)
+  await app.goto(link)
+  await approveInWallet(app)
+  await expect(app.getByText('Payment sent', { exact: true })).toBeVisible()
+  const indexer = new RestIndexerProvider(operator)
+  const scripts = [hex.encode(ArkAddress.decode(merchant.address).pkScript)]
+  await expect.poll(async () => (await indexer.getVtxos({ scripts })).vtxos.length).toBe(1)
+  const { vtxos } = await indexer.getVtxos({ scripts })
+  await app.goto(link)
+  await app.getByLabel('Transaction ID').fill(vtxos[0].txid)
+  await app.getByRole('button', { name: 'Check payment' }).click()
+  await expect(owner.getByText('600 sats received · 1 payment')).toBeVisible()
+  await Promise.all([app.context().close(), owner.context().close()])
 })
 
 async function newWallet(browser: Browser) {

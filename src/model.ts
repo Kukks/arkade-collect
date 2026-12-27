@@ -127,6 +127,23 @@ export function checkInvoice(value: unknown): Invoice {
 }
 
 export type Recipient = Pick<Invoice, 'address' | 'network' | 'operator'>
+export function receivingAddress(value: string) {
+  const raw = value.trim()
+  if (!/^bitcoin:/i.test(raw)) return raw
+  const uri = new URL(raw)
+  const [address, duplicate] = uri.searchParams.getAll('ark')
+  requireValue(
+    !uri.host &&
+      !uri.hash &&
+      address &&
+      duplicate === undefined &&
+      !uri.searchParams.has('assetid') &&
+      !Array.from(uri.searchParams.keys()).some((key) => key.startsWith('req-')),
+    'Use a Bitcoin receive link with one Arkade address.',
+  )
+  return address
+}
+
 export function checkAddress(doc: Recipient) {
   const addr = ArkAddress.decode(doc.address)
   requireValue(

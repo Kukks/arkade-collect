@@ -56,8 +56,10 @@ export async function setup(dual = false) {
   let delayed = false
   const ledger = new Map<string, { payment: Payment; createdAt: string }>()
   const sessions: (() => void)[] = []
+  const pageRequests: string[] = []
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, 'http://localhost')
+    if (url.pathname === path) pageRequests.push(req.url!)
     if (url.pathname === '/v1/info') {
       res.setHeader('content-type', 'application/json')
       res.end(
@@ -184,6 +186,7 @@ export async function setup(dual = false) {
   }
   return {
     url: origin + path,
+    pageRequests,
     operator,
     pair,
     ledger,

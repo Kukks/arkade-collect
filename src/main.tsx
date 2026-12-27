@@ -9,7 +9,7 @@ import { type Book, changes, books } from './store'
 import { sync, type Wallet } from './pay'
 import { appPage, invalidNetwork, mainnet, network, relays, sites, siteFor } from './settings'
 import { networkLabel } from './networks'
-import { takeReturn, type Editor, type Returned } from './handoff'
+import { isWalletReturn, takeReturn, type Editor, type Returned } from './handoff'
 import type { Recipient } from './model'
 import { serve } from './host'
 import { useWallet } from './wallet'
@@ -52,6 +52,7 @@ function App({ returned }: { returned: Returned }) {
   }, [bus, returned.receipt])
   useEffect(() => {
     function route() {
+      if (isWalletReturn()) return handleReturn()
       warn('')
       go(section())
       window.scrollTo(0, 0)
@@ -164,6 +165,10 @@ function App({ returned }: { returned: Returned }) {
 }
 
 const root = ReactDOM.createRoot(document.getElementById('root')!)
+function handleReturn() {
+  root.render(<main className='shell'>Checking Arkade Wallet response…</main>)
+  void takeReturn().then((returned) => root.render(<App returned={returned} />))
+}
 if (invalidNetwork) {
   const home = appPage('links')
   history.replaceState(null, '', '?network=unsupported')
@@ -175,9 +180,8 @@ if (invalidNetwork) {
       </a>
     </main>,
   )
-} else if (location.hash.startsWith('#return/')) {
-  root.render(<main className='shell'>Checking Arkade Wallet response…</main>)
-  void takeReturn().then((returned) => root.render(<App returned={returned} />))
+} else if (isWalletReturn()) {
+  handleReturn()
 } else {
   root.render(<App returned={{}} />)
 }
