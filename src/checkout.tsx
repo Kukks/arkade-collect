@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, Check, LoaderCircle, LockKeyhole, ReceiptText, Repeat, RotateCcw } from 'lucide-react'
-import { cost, parseAmount, sats, shares, label, destination } from './model'
+import { cost, parseAmount, sats, shares, label, destination, isLightningAddress } from './model'
 import { listen, parseLink, type Request, type Status } from './wire'
 import { type Attempt, changes, current } from './store'
 import { abandon, pay, sync, redirectService } from './pay'
 import { network, mainnet, appUrl, checkDestination, appPage, siteFor } from './settings'
 import { networkLabel } from './networks'
-import { openPayment, verifyPayment } from './handoff'
+import { openPayment, reportLightning, verifyPayment } from './handoff'
 import { alertText } from './ui'
 import type { Tools } from './main'
 
@@ -126,15 +126,18 @@ export function Checkout({ path, tools, clearNotice }: { path: string; tools: To
   const part = parts[slot]
   const amount = part?.amount || parseAmount(text)
   const sent = order?.phase === 'sent'
+  const reported = order?.phase === 'reported'
   const pending = order?.phase === 'pending'
   const claiming = order?.phase === 'claiming'
-  const needsSync = !!order && !order.synced && (sent || order.phase === 'declined')
+  const needsSync = !!order && !order.synced && (sent || reported || order.phase === 'declined')
   const closed = state?.states[slot] === 'paid' || (state?.states[slot] === 'held' && !claiming && !pending)
-  const canPay = account?.info.methods.includes('ark_pay')
+  const address = part ? destination(doc, slot) : undefined
+  const lightning = !!address && isLightningAddress(address)
+  const canPay = !lightning && account?.info.methods.includes('ark_pay')
   const different =
     account && (account.info.arkade.operatorPubkey !== doc.operator || account.info.network !== doc.network)
-  const address = part ? destination(doc, slot) : undefined
   const own = !!address && recipient?.address === address
+  const confirmed = reported && state?.states[slot] === 'paid'
   const redirectPending = pending && order.service === redirectService
   const direct =
     !canPay && !needsSync && !pending && (!claiming || order.service === redirectService) ? appUrl : undefined
@@ -164,7 +167,7 @@ export function Checkout({ path, tools, clearNotice }: { path: string; tools: To
   return (
     <section className='checkout stack'>
       <header className='text-center'>
-        <div className='stamp mx-auto'>{sent && !again ? <Check /> : <ReceiptText />}</div>
+        <div className='stamp mx-auto'>{(sent || confirmed) && !again ? <Check /> : <ReceiptText />}</div>
         <span className='eyebrow'>{label(doc.mode)}</span>
         <h1>{doc.title}</h1>
         {doc.bill && <p>Bill total · {sats(doc.total)}</p>}
@@ -208,14 +211,34 @@ export function Checkout({ path, tools, clearNotice }: { path: string; tools: To
           })}
         </div>
       )}
-      {!part ? null : sent && !again ? (
+      {!part ? null : (sent || reported) && !again ? (
         <div className='success stack compact'>
-          <h2>Payment sent</h2>
+          <h2>
+            {sent
+              ? 'Payment sent'
+              : confirmed
+                ? 'Marked received'
+                : order.synced
+                  ? 'Payment reported'
+                  : 'Report pending'}
+          </h2>
           <strong>{sats(order.payment.amount)}</strong>
-          <details>
-            <summary>Transaction ID</summary>
-            <code>{order.txid}</code>
-          </details>
+          {reported && (
+            <>
+              <code>{order.payment.address}</code>
+              <p>
+                {confirmed
+                  ? 'The creator marked this request paid.'
+                  : 'The recipient needs to check their wallet. Collect cannot verify Lightning payments automatically.'}
+              </p>
+            </>
+          )}
+          {order.txid && (
+            <details>
+              <summary>Transaction ID</summary>
+              <code>{order.txid}</code>
+            </details>
+          )}
           {doc.mode === 'repeat' && order.synced && (
             <button
               className='secondary'
@@ -273,6 +296,21 @@ export function Checkout({ path, tools, clearNotice }: { path: string; tools: To
             </p>
           ) : own ? (
             <p className='hint'>This is your receiving wallet. Share the link with someone else to get paid.</p>
+          ) : redirectPending && lightning ? (
+            <div className='stack compact'>
+              <p className='notice'>
+                Check the address and amount in your wallet first. Only report a completed payment. The recipient will
+                check their wallet before confirming.
+              </p>
+              <button
+                className='secondary'
+                disabled={busy}
+                onClick={() => run(async () => sync(bus, await reportLightning(order)))}
+              >
+                I paid in my wallet
+              </button>
+              <p className='small'>This sends a report to the creator without moving money.</p>
+            </div>
           ) : redirectPending ? (
             <div className='stack compact'>
               <p className='notice'>
@@ -320,15 +358,19 @@ export function Checkout({ path, tools, clearNotice }: { path: string; tools: To
                 <ArrowRight />
               </button>
               <p className='small'>
-                Opens {new URL(direct).host}. If the wallet has no return option, come back here and use Check payment
-                with the transaction ID from your wallet.
+                Opens {new URL(direct).host}.{' '}
+                {lightning
+                  ? 'Arkade Wallet resolves this Lightning address. If it has no return option, come back here to report the payment for manual confirmation.'
+                  : 'If the wallet has no return option, come back here and use Check payment with the transaction ID from your wallet.'}
               </p>
-              {!account && !recipient && !claiming && (
+              {!lightning && !account && !recipient && !claiming && (
                 <button className='secondary' onClick={connect} disabled={busy}>
                   Connect to pay
                 </button>
               )}
             </>
+          ) : lightning && !needsSync ? (
+            <p className='hint'>Lightning payments need wallet links on this network.</p>
           ) : !account && !needsSync ? (
             <button className='primary' onClick={connect}>
               Connect to pay

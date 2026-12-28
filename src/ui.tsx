@@ -121,5 +121,6 @@ export function alertText(error: unknown) {
 }
 
 export function addressShort(text: string) {
+  if (text.length <= 15) return text
   return text.slice(0, 8) + '…' + text.slice(-6)
 }

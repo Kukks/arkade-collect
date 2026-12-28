@@ -1,5 +1,5 @@
 import { ConnectError, isSettled, type Connection, type EventBus } from '@arkade-os/connect'
-import { id, checkShare, requireValue, isKey, destination, shares } from './model'
+import { id, checkShare, requireValue, isKey, destination, shares, isLightningAddress } from './model'
 import { type Request, kind, seal, read, secret, now } from './wire'
 import { current, writeAttempt, type Attempt } from './store'
 
@@ -42,7 +42,7 @@ async function reserve(bus: EventBus, a: Attempt) {
 }
 
 export async function sync(bus: EventBus, a: Attempt) {
-  if (a.synced || (a.phase !== 'sent' && a.phase !== 'declined')) return
+  if (a.synced || (a.phase !== 'sent' && a.phase !== 'reported' && a.phase !== 'declined')) return
   const {
     access,
     slot,
@@ -51,7 +51,8 @@ export async function sync(bus: EventBus, a: Attempt) {
     ref,
     key,
   } = a
-  const event = seal(kind.report, key, owner, { access, slot, amount, txid: a.txid ?? null }, ref)
+  const result = a.phase === 'reported' ? { manual: true } : { txid: a.txid ?? null }
+  const event = seal(kind.report, key, owner, { access, slot, amount, ...result }, ref)
   await bus.publish(event)
   await writeAttempt({ ...a, synced: true }, a)
 }
@@ -68,6 +69,10 @@ export const redirectService = 'arkade-wallet-app-link'
 export async function begin(bus: EventBus, service: string, r: Request, slot: number, amount: number, again: boolean) {
   checkShare(r.doc, slot, amount)
   const address = destination(r.doc, slot)
+  requireValue(
+    service === redirectService || !isLightningAddress(address),
+    'Open Arkade Wallet to pay a Lightning address.',
+  )
   const last = await current(r.id, slot)
   const retry = last && (last.phase === 'pending' || last.phase === 'claiming')
   let order: Attempt
@@ -132,7 +137,9 @@ export async function pay(bus: EventBus, wallet: Wallet, r: Request, slot: numbe
     arkade.operatorPubkey === r.doc.operator && arkade.network === r.doc.network,
     'Wallet and request use different operators.',
   )
-  requireValue(arkade.payoutAddress !== destination(r.doc, slot), 'Choose a different wallet to pay this request.')
+  const address = destination(r.doc, slot)
+  requireValue(!isLightningAddress(address), 'Open Arkade Wallet to pay a Lightning address.')
+  requireValue(arkade.payoutAddress !== address, 'Choose a different wallet to pay this request.')
   const last = await begin(bus, service, r, slot, amount, again)
   const order = last.phase === 'claiming' ? await pendingPayment(last) : last
   let final: Attempt

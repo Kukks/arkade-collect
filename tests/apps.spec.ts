@@ -61,8 +61,8 @@ test('one group link settles two different wallets and rejects a receipt for the
   await capture(host, 'group')
   const a = site.client(),
     b = site.client()
-  await host.getByLabel('Alex’s Arkade address').fill(a)
-  await host.getByLabel('Sam’s Arkade address').fill('bitcoin:?ark=' + b)
+  await host.getByLabel('Alex’s receiving address').fill(a)
+  await host.getByLabel('Sam’s receiving address').fill('bitcoin:?ark=' + b)
   const url = await create(host, 'Create settlement')
   const payer = await open(browser, url, true)
   await payer.getByRole('button', { name: /Jo → Alex/ }).click()

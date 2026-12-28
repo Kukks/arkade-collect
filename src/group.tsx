@@ -129,20 +129,23 @@ export function Balances({
           {balances.every((b) => b.net === 0) ? (
             <p role='status'>Everyone is even. No payments needed.</p>
           ) : (
-            <p>Each person gets paid directly. Check their Arkade address before creating the link.</p>
+            <p>
+              Check each person’s Arkade address, Lightning address or unified link. Confirm Lightning payments with
+              each recipient.
+            </p>
           )}
           {balances
             .filter((b) => b.net > 0)
             .map(({ index, name }) => (
               <div key={index} className='stack compact'>
                 <label>
-                  {name}’s Arkade address
+                  {name}’s receiving address
                   <input
                     spellCheck={false}
                     autoComplete='off'
                     maxLength={2048}
                     value={table.addresses?.[index] ?? ''}
-                    placeholder='Arkade address or Bitcoin URI'
+                    placeholder='Address or unified link'
                     onChange={(e) => change(index, e.target.value)}
                   />
                 </label>

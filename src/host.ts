@@ -2,7 +2,7 @@ import { ArkAddress, RestIndexerProvider } from '@arkade-os/sdk'
 import { hex } from '@scure/base'
 import type { EventBus } from '@arkade-os/connect'
 import type { Event } from 'nostr-tools/pure'
-import { id, isKey, checkInvoice, checkShare, requireValue, destination, type Draft } from './model'
+import { id, isKey, checkInvoice, checkShare, requireValue, destination, isLightningAddress, type Draft } from './model'
 import { kind, seal, read, secret, pub, now } from './wire'
 import { insert, edit, book, status, type Book, type Report } from './store'
 import { siteFor } from './settings'
@@ -42,7 +42,7 @@ export async function publish(bus: EventBus, b: Book) {
 }
 const broadcast = (bus: EventBus, b: Book) => bus.publish(seal(kind.status, b.key, pub(b.view), status(b), b.id))
 
-type Message = { access: string; slot: number; amount: number; txid?: string | null }
+type Message = { access: string; slot: number; amount: number; txid?: string | null; manual?: true }
 function parse(b: Book, event: Event) {
   requireValue(event.kind === kind.claim || event.kind === kind.report, 'Unsupported message')
   const data = read(event, event.kind, b.key, b.id) as Message
@@ -68,7 +68,7 @@ export type Verify = (b: Book, r: Report) => Promise<boolean>
 
 export async function matchingOutput(network: string, address: string, amount: number, txid: string, after: number) {
   const site = siteFor(network)
-  if (!site || !isKey(txid)) return false
+  if (!site || !isKey(txid) || isLightningAddress(address)) return false
   const addr = ArkAddress.decode(address)
   const scripts = [hex.encode(addr.pkScript), hex.encode(addr.subdustPkScript)]
   const { vtxos } = await new RestIndexerProvider(site.operatorUrl).getVtxos({
@@ -83,14 +83,31 @@ export async function matchingOutput(network: string, address: string, amount: n
       !v.assets?.length,
   )
 }
-export const checkOutput: Verify = (b, r) =>
+export const checkOutput: Verify = async (b, r) =>
+  !r.manual &&
   matchingOutput(b.doc.network, destination(b.doc, r.slot), r.amount, r.txid, b.held[r.slot]?.since ?? b.created)
 const eligible = (b: Book, r: Report) =>
-  !b.receipts.some((p) => p.txid === r.txid || p.who === r.who) &&
+  !b.released.includes(r.who) &&
+  !b.receipts.some((p) => (!r.manual && p.txid === r.txid) || p.who === r.who) &&
   (b.doc.mode === 'repeat' || (b.held[r.slot]?.who === r.who && !b.receipts.some((p) => p.slot === r.slot)))
 
+export async function decideLightning(bus: EventBus, id: string, who: string, received: boolean) {
+  const { b, result } = await edit(id, (current) => {
+    const report = current.checking.find((r) => r.manual && r.who === who)
+    if (!report || !eligible(current, report) || !isLightningAddress(destination(current.doc, report.slot)))
+      return false
+    current.checking = current.checking.filter((r) => r !== report)
+    if (received) current.receipts.push(report)
+    else current.released.push(who)
+    delete current.held[report.slot]
+    return true
+  })
+  if (result) await broadcast(bus, b)
+  return !!result
+}
+
 export async function verifyReceipt(bus: EventBus, b: Book, r: Report, verify: Verify = checkOutput) {
-  if (!eligible(b, r)) return
+  if (r.manual || isLightningAddress(destination(b.doc, r.slot)) || !eligible(b, r)) return
   const ok = await verify(b, r).catch(() => false)
   const { b: latest, result } = await edit(
     b.id,
@@ -126,7 +143,16 @@ async function handle(bus: EventBus, event: Event, verify: Verify, retry: (id: s
   const { slot, amount, txid } = data
   const who = event.pubkey
   if (event.kind === kind.claim) return claim(bus, b, event, slot)
-  if (txid === null && b.doc.mode !== 'repeat') {
+  if (data.manual !== undefined) {
+    if (data.manual !== true || txid !== undefined || !isLightningAddress(destination(b.doc, slot))) return
+    const report: Report = { slot, amount, manual: true, who, at: event.created_at }
+    await edit(b.id, (current) => {
+      if (!eligible(current, report) || current.checking.length >= 100 || current.checking.some((r) => r.who === who))
+        return false
+      current.checking.push(report)
+      return true
+    })
+  } else if (txid === null && b.doc.mode !== 'repeat') {
     const { b: latest, result } = await edit(b.id, (current) => {
       if (
         current.released.includes(who) ||

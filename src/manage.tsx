@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Link2, ReceiptText, RefreshCw, Share2 } from 'lucide-react'
-import { CopyButton, ShowQR, addressShort } from './ui'
-import { label, sats, shares } from './model'
+import { CopyButton, Modal, ShowQR, addressShort } from './ui'
+import { destination, label, sats, shares } from './model'
 import { type Book, status } from './store'
-import { publish, verifyReceipt } from './host'
+import { decideLightning, publish, verifyReceipt } from './host'
 import { shareUrl } from './wire'
 import { Ticket } from './ticket'
 import type { Tools } from './main'
@@ -45,13 +45,33 @@ function complete(b: Book) {
 export function Manage({ tools, b }: { tools: Tools; b: Book }) {
   const [busy, wait] = useState(false)
   const [error, warn] = useState('')
+  const [reviewing, review] = useState<string>()
   const url = shareUrl(b)
   const paid = complete(b)
+  const manual = b.checking.filter((r) => r.manual)
+  const automatic = b.checking.length - manual.length
+  const selected = manual.find((r) => r.who === reviewing)
+  const parts = shares(b.doc)
+  const creditor = selected && parts[selected.slot].creditor
+  async function decide(received: boolean) {
+    if (!selected || busy) return
+    wait(true)
+    warn('')
+    try {
+      const saved = await decideLightning(tools.bus, b.id, selected.who, received)
+      if (!saved) warn('This report has already been handled. Check Activity for the latest status.')
+    } catch {
+      warn('Check Activity for the saved result. Republish the request to update other devices.')
+    } finally {
+      review(undefined)
+      wait(false)
+    }
+  }
   async function retry() {
     wait(true)
     warn('')
     try {
-      for (const r of b.checking) await verifyReceipt(tools.bus, b, r)
+      for (const r of b.checking) if (!r.manual) await verifyReceipt(tools.bus, b, r)
       await publish(tools.bus, b)
     } catch {
       warn('A relay could not be reached. Check the connection and try again.')
@@ -101,6 +121,48 @@ export function Manage({ tools, b }: { tools: Tools; b: Book }) {
           </p>
         </header>
         {b.doc.bill && <ShareProgress b={b} />}
+        {manual.length > 0 && (
+          <div className='stack compact'>
+            <h3>Lightning reports</h3>
+            <p className='small'>These reports need your confirmation before they count as received.</p>
+            {manual.map((r) => (
+              <div className='line' key={r.who}>
+                <span>
+                  {b.doc.bill ? parts[r.slot].name + ' · ' : ''}
+                  {sats(r.amount)}
+                  <small>{new Date(r.at * 1000).toLocaleString()}</small>
+                </span>
+                <button type='button' className='text-btn' disabled={busy} onClick={() => review(r.who)}>
+                  Review payment
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        {selected && (
+          <Modal title='Review payment' close={() => review(undefined)}>
+            <div className='stack compact'>
+              <h3>{parts[selected.slot].name}</h3>
+              <strong>{sats(selected.amount)}</strong>
+              <code>{destination(b.doc, selected.slot)}</code>
+              <p className='small'>Reported {new Date(selected.at * 1000).toLocaleString()}</p>
+              <p className='notice'>
+                Anyone with the link can report a payment.{' '}
+                {creditor !== undefined
+                  ? 'Ask ' + b.doc.bill?.people[creditor] + ' to check their wallet.'
+                  : 'Check your receiving wallet.'}{' '}
+                Confirm only a payment that arrived and has not already been counted.
+              </p>
+              <button type='button' className='primary' disabled={busy} onClick={() => decide(true)}>
+                Confirm received
+              </button>
+              <button type='button' className='secondary' disabled={busy} onClick={() => decide(false)}>
+                Dismiss report
+              </button>
+              {b.doc.mode !== 'repeat' && <p className='small'>Dismissing reopens this payment for someone else.</p>}
+            </div>
+          </Modal>
+        )}
         {!paid && b.published && (
           <>
             <label>
@@ -131,23 +193,30 @@ export function Manage({ tools, b }: { tools: Tools; b: Book }) {
           </>
         )}
         {!b.published && <p role='alert'>Saved on this device. Publish to a Nostr relay before sharing.</p>}
-        {b.checking.length > 0 && (
+        {automatic > 0 && (
           <p className='hint'>
-            {b.checking.length} payment report(s) still need a matching output from the operator. Check your wallet
-            before considering them paid.
+            {automatic} payment report(s) still need a matching output from the operator. Check your wallet before
+            considering them paid.
           </p>
         )}
         {b.receipts.length > 0 && (
           <div className='stack compact'>
             <h3>Receipts</h3>
             {b.receipts.map((r) => (
-              <details key={r.txid}>
+              <details key={r.who}>
                 <summary>
-                  {b.doc.bill ? shares(b.doc)[r.slot].name + ' · ' : ''}
+                  {b.doc.bill ? parts[r.slot].name + ' · ' : ''}
                   {sats(r.amount)} · {new Date(r.at * 1000).toLocaleDateString()}
+                  {r.manual && ' · Confirmed manually'}
                 </summary>
-                <code>{r.txid}</code>
-                <p className='small'>Output matched by the indexer. Check the payment in your wallet.</p>
+                {r.manual ? (
+                  <code>{destination(b.doc, r.slot)}</code>
+                ) : (
+                  <>
+                    <code>{r.txid}</code>
+                    <p className='small'>Output matched by the indexer. Check the payment in your wallet.</p>
+                  </>
+                )}
               </details>
             ))}
           </div>
@@ -217,10 +286,12 @@ export function Activity({ records }: { records: Book[] }) {
                     : complete(b)
                       ? 'Paid'
                       : b.checking.length
-                        ? 'Checking'
+                        ? b.checking.some((r) => r.manual)
+                          ? 'Review'
+                          : 'Checking'
                         : Object.keys(b.held).length
                           ? 'Reserved'
-                          : b.doc.mode === 'repeat'
+                          : b.doc.mode === 'repeat' && b.receipts.length
                             ? 'Received'
                             : 'Open'}
                 </small>

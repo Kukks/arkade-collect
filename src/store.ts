@@ -4,7 +4,9 @@ import type { Payment } from '@arkade-os/connect'
 import type { Request, Status } from './wire'
 import { requireValue, shares } from './model'
 
-export type Report = { who: string; slot: number; amount: number; txid: string; at: number }
+export type Report = { who: string; slot: number; amount: number; at: number } & (
+  { manual: true; txid?: never } | { manual?: false; txid: string }
+)
 export type Book = Request & {
   key: string
   event: Event
@@ -24,7 +26,7 @@ export type Attempt = {
   repeat?: boolean
   key: string
   payment: Payment
-  phase: 'claiming' | 'pending' | 'sent' | 'declined'
+  phase: 'claiming' | 'pending' | 'reported' | 'sent' | 'declined'
   started?: number
   reported?: string
   txid?: string

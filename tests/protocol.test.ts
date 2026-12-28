@@ -4,7 +4,7 @@ import type { Event } from 'nostr-tools/pure'
 import { matchFilter } from 'nostr-tools/filter'
 import { ArkAddress, networks } from '@arkade-os/sdk'
 import { ConnectError, type EventBus, type Info } from '@arkade-os/connect'
-import { hex } from '@scure/base'
+import { bech32, hex } from '@scure/base'
 import {
   allocate,
   shares,
@@ -12,6 +12,8 @@ import {
   readItems,
   groupBalances,
   destination,
+  receivingAddress,
+  checkAddress,
   type Bill,
   type Draft,
 } from '../src/model'
@@ -23,6 +25,76 @@ import { configuration } from '../src/networks'
 import { links } from '../src/handoff'
 
 describe('wallet links', () => {
+  it('only converts LNURL codes for reusable Lightning addresses', () => {
+    const code = (url: string) => bech32.encode('lnurl', bech32.toWords(new TextEncoder().encode(url)), 1023)
+    const url = 'https://pay.example/.well-known/lnurlp/coffee'
+    expect(receivingAddress(code(url).toUpperCase())).toBe('coffee@pay.example')
+    expect(receivingAddress('bitcoin:?lightning=' + code(url))).toBe('coffee@pay.example')
+    for (const other of [
+      url + '?id=123',
+      url.replace('https:', 'http:'),
+      url.replace('/.well-known/lnurlp/', '/session/'),
+    ]) {
+      expect(() => receivingAddress('lightning:' + code(other))).toThrow()
+    }
+  })
+
+  it('keeps Lightning destinations out of ark_pay even with a paired wallet', async () => {
+    const { bus, events } = relay()
+    const account = wallet()
+    const request = await prepare(draft, { ...recipient, address: 'alex@pay.example' })
+    await expect(pay(bus, account, request, 0, draft.total)).rejects.toThrow('Open Arkade Wallet')
+    expect(account.pay).not.toHaveBeenCalled()
+    expect(events).toHaveLength(0)
+    expect(await current(request.id, 0)).toBeUndefined()
+  })
+  it('accepts a Lightning address from Receive, a Lightning URI or a unified Bitcoin link', () => {
+    const alias = 'coffee+tips@lnurl.mutinynet.arkade.sh'
+    for (const input of [
+      alias,
+      ' LIGHTNING:' + alias.toUpperCase(),
+      'bitcoin:?LIGHTNING=' + encodeURIComponent(alias),
+    ]) {
+      const address = receivingAddress(input)
+      expect(address).toBe(alias)
+      expect(() => checkAddress({ network: 'mutinynet', operator, address })).not.toThrow()
+    }
+    expect(() => checkAddress({ network: 'bitcoin', operator, address: alias })).toThrow()
+    const full = 'bitcoin:bc1qexample?lightning=' + encodeURIComponent(alias) + '&ArK=' + recipient.address
+    expect(receivingAddress(full)).toBe(recipient.address)
+    const intent = new URL(
+      links('https://wallet.example/', 'https://collect.example/#return=test', {
+        address: alias,
+        amount: 523,
+      }).installed,
+    )
+    expect(intent.searchParams.get('request')).toBe(
+      'bitcoin:?lightning=coffee%2Btips%40lnurl.mutinynet.arkade.sh&amount=0.00000523',
+    )
+  })
+
+  it('rejects ambiguous or unsafe reusable destinations instead of falling back to another rail', () => {
+    for (const input of [
+      'alice@localhost',
+      'alice@127.0.0.1',
+      'alice@bad.example/path',
+      'alice@pay.example:123',
+      'alice%2fother@pay.example',
+      'alice@pay..example',
+      'alice@pay.example?amount=10',
+      'foo@@pay.example',
+      'bitcoin:?lightning=a@pay.example&Lightning=b@pay.example',
+      'bitcoin:?lightning=a@pay.example&REQ-ID=1',
+      'bitcoin:?lightning=a@pay.example&ASSETID=test',
+      'bitcoin:?lightning=lnbc123',
+      'bitcoin:?ark=bad&lightning=a@pay.example',
+      'bitcoin:?ark=&lightning=a@pay.example',
+      'bitcoin:?ark=' + recipient.address + '&ARK=' + recipient.address,
+      'bitcoin:?ark=alice@pay.example',
+    ])
+      expect(() => checkAddress({ ...recipient, address: receivingAddress(input) }), input).toThrow()
+  })
+
   it('pins web destinations to their operator and does not inherit them for a custom operator', () => {
     const both = configuration({ VITE_RELAYS: 'wss://relay.example' })
     expect(both.sites.map((s) => s.network)).toEqual(['mutinynet', 'bitcoin'])

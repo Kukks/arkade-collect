@@ -1,5 +1,5 @@
 import { openDB, type DBSchema } from 'idb'
-import { checkAddress, id, isId, isKey, requireValue, validAmount, type Recipient } from './model'
+import { checkAddress, id, isId, isKey, isLightningAddress, requireValue, validAmount, type Recipient } from './model'
 import { appPage, appUrl, checkDestination, network, operator } from './settings'
 import { current, scope, writeAttempt, type Attempt } from './store'
 import { begin, pendingPayment, redirectService } from './pay'
@@ -33,7 +33,8 @@ export function links(wallet: string, callback: string, payment?: { address: str
     requireValue(validAmount(payment.amount), 'Enter a whole number of sats.')
     const sats = BigInt(payment.amount)
     const btc = String(sats / 100000000n) + '.' + String(sats % 100000000n).padStart(8, '0')
-    uri.searchParams.set('request', 'bitcoin:?' + new URLSearchParams({ ark: payment.address, amount: btc }))
+    const field = isLightningAddress(payment.address) ? 'lightning' : 'ark'
+    uri.searchParams.set('request', 'bitcoin:?' + new URLSearchParams({ [field]: payment.address, amount: btc }))
   }
   // An older wallet ignores this field. Sending "callback" would put results in the HTTP request.
   uri.searchParams.set('callback_fragment', callback)
@@ -106,9 +107,23 @@ export async function openPayment(bus: EventBus, r: Request, slot: number, amoun
   location.assign(url.web)
 }
 
+export async function reportLightning(order: Attempt, txid?: string) {
+  requireValue(
+    order.phase === 'pending' && order.service === redirectService && isLightningAddress(order.payment.address),
+    'Check your pending Lightning payment in Arkade Wallet.',
+  )
+  const report: Attempt = { ...order, phase: 'reported', txid }
+  await writeAttempt(report, order, txid ? 'outgoing:' + network + ':' + txid : undefined)
+  return report
+}
+
 export async function verifyPayment(order: Attempt, txid: string) {
   requireValue(
-    order.phase === 'pending' && order.service === redirectService && order.started && isKey(txid),
+    order.phase === 'pending' &&
+      order.service === redirectService &&
+      order.started &&
+      isKey(txid) &&
+      !isLightningAddress(order.payment.address),
     'Check the transaction ID in Arkade Wallet.',
   )
   const { address, amount } = order.payment
@@ -135,6 +150,13 @@ async function paymentResult(flow: Extract<Intent, { action: 'send' }>, params: 
     return { receipt: declined, notice: 'Arkade Wallet declined the payment. Check your wallet before retrying.' }
   }
   const txid = params.get('txid')
+  if (isLightningAddress(order.payment.address)) {
+    requireValue(
+      params.get('status') === 'sent' && (txid === null ? params.size === 1 : params.size === 2 && isKey(txid)),
+      'Check whether the payment went through in Arkade Wallet.',
+    )
+    return { receipt: await reportLightning(order, txid ?? undefined) }
+  }
   requireValue(
     params.size === 2 && params.get('status') === 'sent' && isKey(txid),
     'No transaction ID was returned. Check the original wallet before doing anything else.',
@@ -145,7 +167,7 @@ async function paymentResult(flow: Extract<Intent, { action: 'send' }>, params: 
 }
 
 export async function recipientFor(address: string): Promise<Recipient> {
-  requireValue(address && address.length <= 128, 'Enter a valid Arkade address.')
+  requireValue(address && address.length <= 254, 'Enter an Arkade or Lightning address.')
   const op = await operator()
   const recipient = { network, operator: op.operator, address }
   checkAddress(recipient)
@@ -176,7 +198,11 @@ export async function takeReturn(): Promise<Returned> {
     if (params.get('error')) return { editor, notice: 'Address sharing was cancelled.' }
     const address = params.get('address')
     requireValue(
-      address && address.length <= 128 && isKey(params.get('pubkey')) && params.size === 2,
+      address &&
+        address.length <= 128 &&
+        !isLightningAddress(address) &&
+        isKey(params.get('pubkey')) &&
+        params.size === 2,
       'The wallet returned an invalid address.',
     )
     return { editor, recipient: await recipientFor(address) }

@@ -11,7 +11,7 @@ import {
   type Connection,
   type RelayBinding,
 } from '@arkade-os/connect'
-import { id, receivingAddress, type Recipient } from './model'
+import { id, isLightningAddress, receivingAddress, type Recipient } from './model'
 import { pub, secret, now } from './wire'
 import { appUrl, network, operator, relays, walletUrl } from './settings'
 import { networkLabel } from './networks'
@@ -166,7 +166,10 @@ export function useWallet(paying: boolean, returned: Returned) {
       const recipient = await recipientFor(receivingAddress(pasted))
       if (!c.signal.aborted) propose(recipient)
     } catch {
-      if (!c.signal.aborted) error('Could not verify this address. Check the Arkade address, network and connection.')
+      if (!c.signal.aborted)
+        error(
+          'Could not verify this address. Check the network and paste a receiving address or unified link. Lightning invoices expire.',
+        )
     } finally {
       if (ctl.current === c) {
         ctl.current = null
@@ -218,7 +221,16 @@ export function useWallet(paying: boolean, returned: Returned) {
         {proposed ? (
           <>
             <p>
-              Check this {networkLabel(network)} receiving address against the one in Arkade Wallet before using it.
+              {isLightningAddress(proposed.address) ? (
+                <>
+                  Check this Lightning address in your receiving wallet for {networkLabel(network)}. You’ll confirm each
+                  payment in Collect after it arrives.
+                </>
+              ) : (
+                <>
+                  Check this {networkLabel(network)} receiving address against the one in Arkade Wallet before using it.
+                </>
+              )}
             </p>
             <code>{proposed.address}</code>
             <button
@@ -253,8 +265,10 @@ export function useWallet(paying: boolean, returned: Returned) {
         ) : address ? (
           <>
             <p>
-              Receiving on {networkLabel(network)}. This address is saved for this tab. Each payment needs wallet
-              approval.
+              Receiving on {networkLabel(network)}. This address is saved for this tab.{' '}
+              {isLightningAddress(address.address)
+                ? 'Confirm payments in Activity after you receive them.'
+                : 'Each payment needs wallet approval.'}
             </p>
             <code>{address.address}</code>
             <button
@@ -330,20 +344,21 @@ export function useWallet(paying: boolean, returned: Returned) {
               >
                 {new URL(appUrl).host}
               </a>
-              . Copy your {networkLabel(network)} address or unified link. Collect uses only the Arkade address.
+              . Paste an Arkade address, Lightning address or unified link for {networkLabel(network)}.
             </p>
             <label>
-              Arkade receiving address
+              Receiving address
               <input
                 autoComplete='off'
                 autoCapitalize='none'
+                maxLength={2048}
                 spellCheck={false}
                 value={pasted}
                 onChange={(e) => {
                   paste(e.target.value)
                   error('')
                 }}
-                placeholder='Paste address or Bitcoin link'
+                placeholder='name@example.com or address'
               />
             </label>
             <button className='primary' disabled={!pasted.trim()} onClick={checkPasted}>

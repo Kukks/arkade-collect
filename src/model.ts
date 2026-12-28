@@ -1,5 +1,5 @@
 import { ArkAddress, networks, type NetworkName } from '@arkade-os/sdk'
-import { hex } from '@scure/base'
+import { bech32, hex } from '@scure/base'
 
 export type Item = { name: string; price: number; people: number[]; payer?: number }
 export type Bill = { people: string[]; includeMe: boolean; items: Item[]; unit: 'sats' | 'money'; extra: number }
@@ -171,7 +171,7 @@ export function checkInvoice(value: unknown): Invoice {
       typeof doc.network === 'string' &&
       Object.hasOwn(networks, doc.network) &&
       typeof doc.address === 'string' &&
-      doc.address.length <= 128,
+      doc.address.length <= 254,
     'Invalid payment link.',
   )
   const parts = shares(doc)
@@ -189,8 +189,8 @@ export function checkInvoice(value: unknown): Invoice {
         continue
       }
       requireValue(
-        typeof address === 'string' && address.length <= 128 && !used.has(address),
-        'Use a different Arkade address for each recipient.',
+        typeof address === 'string' && address.length <= 254 && !used.has(address),
+        'Use a different receiving address for each recipient.',
       )
       checkAddress({ network: doc.network, operator: doc.operator, address })
       used.add(address)
@@ -200,24 +200,65 @@ export function checkInvoice(value: unknown): Invoice {
 }
 
 export type Recipient = Pick<Invoice, 'address' | 'network' | 'operator'>
-export function receivingAddress(value: string) {
-  const raw = value.trim()
-  if (!/^bitcoin:/i.test(raw)) return raw
-  const uri = new URL(raw)
-  const [address, duplicate] = uri.searchParams.getAll('ark')
-  requireValue(
-    !uri.host &&
-      !uri.hash &&
-      address &&
-      duplicate === undefined &&
-      !uri.searchParams.has('assetid') &&
-      !Array.from(uri.searchParams.keys()).some((key) => key.startsWith('req-')),
-    'Use a Bitcoin receive link with one Arkade address.',
+
+export function isLightningAddress(value: string) {
+  if (value.length > 254 || !/^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z][a-z0-9-]+$/.test(value)) return false
+  const [name, domain] = value.split('@')
+  return (
+    name !== '.' &&
+    name !== '..' &&
+    domain
+      .split('.')
+      .every((part) => part.length > 0 && part.length <= 63 && !part.startsWith('-') && !part.endsWith('-'))
   )
+}
+
+function lightningAddress(value: string) {
+  if (/^lnurl1/i.test(value) && !value.includes('@')) {
+    const { prefix, words } = bech32.decode(value as `lnurl1${string}`, 1023)
+    const url = new TextDecoder().decode(bech32.fromWords(words))
+    const match = /^https:\/\/([a-z0-9.-]+)\/\.well-known\/lnurlp\/([a-z0-9._+-]+)$/.exec(url)
+    requireValue(prefix === 'lnurl' && match, 'Paste a reusable Lightning address.')
+    value = match[2] + '@' + match[1]
+  }
+  const address = value.toLowerCase()
+  requireValue(/^[!-~]+$/.test(value) && isLightningAddress(address), 'Use a Lightning address like name@example.com.')
   return address
 }
 
+export function receivingAddress(value: string) {
+  const raw = value.trim()
+  requireValue(raw.length <= 2048 && !/\s/.test(raw), 'Check the receiving address.')
+  if (!/^bitcoin:/i.test(raw)) {
+    if (/^(lightning:|lnurl1)/i.test(raw) || raw.includes('@')) return lightningAddress(raw.replace(/^lightning:/i, ''))
+    return raw
+  }
+  const uri = new URL(raw)
+  const params = new URLSearchParams()
+  uri.searchParams.forEach((v, k) => params.append(k.toLowerCase(), v))
+  const ark = params.get('ark')
+  requireValue(
+    !raw.toLowerCase().startsWith('bitcoin://') &&
+      !raw.includes('#') &&
+      params.getAll('ark').length <= 1 &&
+      params.getAll('lightning').length <= 1 &&
+      !params.has('assetid') &&
+      !Array.from(params.keys()).some((key) => key.startsWith('req-')),
+    'Use a Bitcoin receive link with an Arkade or Lightning address.',
+  )
+  if (ark === null) return lightningAddress(params.get('lightning') ?? '')
+  requireValue(ark && !ark.includes('@'), 'Check the Arkade address in this link.')
+  return ark
+}
+
 export function checkAddress(doc: Recipient) {
+  if (isLightningAddress(doc.address)) {
+    requireValue(
+      !doc.address.endsWith('@lnurl.mutinynet.arkade.sh') || doc.network === 'mutinynet',
+      'Use this Lightning address on Mutinynet.',
+    )
+    return
+  }
   const addr = ArkAddress.decode(doc.address)
   requireValue(
     addr.version === 0 &&

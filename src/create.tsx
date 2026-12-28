@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { checkDestination } from './settings'
+import { appUrl, checkDestination } from './settings'
 import {
   ArrowRight,
   CircleDot,
@@ -11,7 +11,7 @@ import {
   ArrowLeftRight,
 } from 'lucide-react'
 import { asBill, initial, Items, People } from './receipt'
-import { parseAmount, receivingAddress, shares, type Draft } from './model'
+import { isLightningAddress, parseAmount, receivingAddress, shares, type Draft } from './model'
 import { Balances, forgetGroup, loadGroup } from './group'
 import { Ticket } from './ticket'
 import { alertText } from './ui'
@@ -62,13 +62,16 @@ export function Create({ split, tools }: { split: boolean; tools: Tools }) {
         draft.destinations = data.people.map((person, i) => {
           if (!parts.some((p) => p.creditor === i)) return ''
           const value = data.addresses?.[i]?.trim()
-          if (!value) throw new Error('Enter an Arkade address for ' + person + '.')
+          if (!value) throw new Error('Enter a receiving address for ' + person + '.')
           return receivingAddress(value)
         })
       } else if (!recipient) {
         connect()
         return
       }
+      const addresses = draft.destinations ?? [recipient!.address]
+      if (!appUrl && addresses.some(isLightningAddress))
+        throw new Error('Lightning payments need wallet links on this network.')
       wait(true)
       const op = await checkDestination(
         grouped ? undefined : recipient,
